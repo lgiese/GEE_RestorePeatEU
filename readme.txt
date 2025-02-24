@@ -1,0 +1,1 @@
+This repository includes the code used for the analysis of the study 'High-resolution monitoring of ecohydrological changes following re-wetting of European peatlands – Bridging earth observation and restoration practices' by Giese et al.

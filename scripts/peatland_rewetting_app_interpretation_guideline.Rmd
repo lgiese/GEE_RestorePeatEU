@@ -1,0 +1,1779 @@
+
+---
+title: "Before-After Re-wetting trends"
+author: "Laura Giese"
+date: "11. Dez 2024"
+output:
+  rmarkdown::html_document:
+    toc: true
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+#devtools::install_github('renv')
+#install.packages('renv')
+#renv::init()
+#renv::diagnostics()
+options(vsc.plot = FALSE)
+#setwd('/home/laurag/Arbeit/wwu/R/workspaces/satellite_ts_R/')
+#install.packages('httpgd')
+library(httpgd)
+#install.packages('radian')
+
+#library(remotes)
+#install_github("r-spatial/sf")
+library(rgeos)
+library(sp)
+#remotes::install_github("r-spatial/sf")
+library(sf)
+library(stars)
+#install.packages('terra')
+library(terra)
+library(arrow)
+#install.packages(svglite)
+library(tidyverse)
+#install.packages('cowplot')
+library(cowplot)
+#install.packages('libgdal')
+library(tidyr)
+#install.packages('rgdal')
+library(purrr)
+library(plyr)
+library(dplyr)
+
+library(stringr)
+#install.packages('rowr')
+#library(abind)
+library(geojsonsf)
+#install.packages('geojsonio')
+library(geojsonio)
+
+#install.packages('ggplot2')
+library(ggplot2)
+library(ggspatial)
+#install.packages("ggpubr", repos = c("https://cran.rediris.org/", "https://cloud.r-project.org/"))
+library(ggpubr)
+#install.packages('plotly')
+library(gridExtra)
+library(plotly)
+#install.packages('ggnewscale')
+library(ggnewscale)
+
+#devtools::install_github('ropenscilabs/rnaturalearthdata')
+library(rnaturalearth)
+library(rnaturalearthdata)
+library('tidyterra')
+
+# Sen's Slope funktion to calculate y-Achsenabschnitt (another function is used to calculate p-values)
+senSlope <- function(formula, data, subset, na.action, intercept='Ac',
+                     CI=.95) {
+	# Coding History:
+	#    2000Oct27 JRSlack  Original coding as kensen
+	#    2011May02 DLLorenz Conversion to R--as sen slope only
+	#    2011Oct25 DLLorenz Update for package
+	#    2013Apr30 DLLorenz Bug fixes
+	#    2014Dec29 DLLorenz Conversion to roxygen header
+  ##
+  ## Define the variance of Kendall's S function, required for conf. int.
+  vark <- function(y, x) {
+    ties.y <- rle(sort(y))$lengths
+    ties.x <- rle(sort(x))$lengths
+    n <- length(y)
+    t1 <- n * (n - 1) * (2 * n + 5)
+    ty2 <- sum(ties.y * (ties.y - 1) * (2 * ties.y + 5))
+    tx2 <- sum(ties.x * (ties.x - 1) * (2 * ties.x + 5))
+    v <- (t1 - ty2 -tx2)/18
+    v1 <- sum(ties.y * (ties.y - 1)) * sum(ties.x * (ties.x - 1)) /
+      (2 * n * (n - 1))
+    v2 <- sum(ties.y * (ties.y - 1) * (ties.y - 2)) *
+      sum(ties.x * (ties.x - 1) * (ties.x - 2)) /
+        (9 * n * (n - 1) * (n - 2))
+    v <- v + v1 + v2
+    return (v)
+  }
+  ## Process formula as with regular linear regression!
+  call <- match.call()
+  m <- match.call(expand.dots = FALSE)
+  m$intercept <- m$CI <- NULL
+  m$drop.unused.levels <- TRUE
+  m[[1]] <- as.name("model.frame")
+  m <- eval(m, sys.parent())
+  if(ncol(m) != 2L)
+    stop("Must specify a single response and a single explanatory variable in the formula")
+  ## Extract missing value info
+  na.action <- attr(m, "na.action")
+  y <- m[, 1L]
+  yname <- names(m)[1L]
+  x <- m[,2]
+  xname <- names(m)[2L]
+  n <- length(y)
+  if (n < 3L)
+    stop("model data should effectively be longer than 2.")  
+  ## Calculate the statistics
+  ## A fast, efficient way to compute all possible slopes:
+  slopes <- unlist(lapply(seq(along = y), function(i, y, t)
+                                    ((y[i] - y[1L:i]) / (t[i] - t[1L:i])), y, x))
+  slopes <- sort(slopes) # removes missings (due to ties in x)
+  sen.slope <- median(slopes)
+  ## Compute the variance of S, accounting only for ties in x
+  varS <- vark(seq(along=y), x) # Forces no ties in y
+  Calpha <- -qnorm((1-CI)/2) * sqrt(varS)
+  M1 <- as.integer((length(slopes) - Calpha)/2)
+  M2 <- as.integer((length(slopes) + Calpha)/2) + 1
+  sen.CI <- slopes[c(M1, M2)]
+  names(sen.CI) <- paste(c("Lower", "Upper"),
+                         substring(sprintf("%.2f", CI), 2), sep="") # drop 0
+  ## Median of the data values.
+  median.y <- median(y)         
+  ## Median of the time values.
+  median.x <- median(x)
+  
+  ## A line representing the trend of the data then is given by
+  ##
+  ##    y(t) = sen.slope*(t-med.time)+med.data
+  ##
+  ##    This line has the slope of the trend and passes through
+  ##       the point (t=med.time, y=med.data)
+  ## Compute the coefficients for the line: intercept and slope
+  coef <- c(sen.slope*(-median.x)+median.y, sen.slope)
+  fits <- coef[1L] + coef[2L]*x
+  resids <- y - fits
+  if(intercept == 'A1m') {
+    coef[1L] <- coef[1L] + median(resids)
+    resids <- y - coef[1L] - coef[2L]*x
+  }
+  ## Return the statistics.
+  retval <- list(call=call, coefficients=coef, slope.CI=sen.CI, residuals=resids, 
+                 fitted.values=fits, na.action=na.action, x=x, y=y, var.names=c(yname, xname),
+                 model=m)
+  oldClass(retval) <- "senSlope"
+  return(retval)
+}
+
+#forest water masking
+
+forest_mask=rast('/home/laurag/Arbeit/wwu/R/workspaces/satellite_ts_R/random_sample_analysis/copernicus/forest/FTY_2018_010m_eu_03035_v010/DATA/FTY_2018_010m_eu_03035_V1_0.tif')
+water_mask=rast('/home/laurag/Arbeit/wwu/R/workspaces/satellite_ts_R/random_sample_analysis/copernicus/water/WAW_2018_010m_eu_03035_v020/DATA/WAW_2018_010m_eu_03035_V2_0.tif')
+
+ # forest & water mask
+
+forestwatermasking_fun=function(rast, forest_mask, water_mask){
+    peat_rast_summer_mean_proj=project(rast, crs('epsg:3035'))
+    forest_mask_crop=crop(forest_mask, peat_rast_summer_mean_proj, extend = T)
+    water_mask_crop=crop(water_mask, peat_rast_summer_mean_proj)
+
+    forest_mask_na=subst(forest_mask_crop,'all non-forest areas', NA)
+    forest_mask_na=subst(forest_mask_na,'outside area', NA)
+    forest_mask_na=subst(forest_mask_na,'broadleaved forest', 1)
+    forest_mask_na=subst(forest_mask_na,'coniferous forest', 1)
+
+    forest_mask_na_resamp=resample(forest_mask_na, peat_rast_summer_mean_proj, method='near')
+    forest_mask_na_resamp_crop=crop(forest_mask_na_resamp,peat_rast_summer_mean_proj)
+    forest_mask_na_resamp_crop=as.numeric(forest_mask_na_resamp_crop)
+
+    water_mask_na_resamp=resample(water_mask_crop, peat_rast_summer_mean_proj, method='near')
+    water_mask_na_resamp_crop=crop(water_mask_na_resamp,peat_rast_summer_mean_proj, snap = 'near', touches = T, mask=T)
+    water_mask_na_resamp_crop=as.numeric(water_mask_na_resamp_crop)
+
+    peat_rast_summer_mean_masked=mask(peat_rast_summer_mean_proj, forest_mask_na_resamp_crop,maskvalues=c(257), inverse=F,
+      updatevalue=NA)
+    peat_rast_summer_mean_masked=mask(peat_rast_summer_mean_masked, water_mask_na_resamp_crop, inverse=F, maskvalues=c(1,2), 
+      updatevalue=NA)
+    return(peat_rast_summer_mean_masked)
+}
+```
+
+```{r}
+###---------------------------------------------------------###
+###---------------------------------------------------------###
+#              DATA PREPARATION
+###---------------------------------------------------------###
+###---------------------------------------------------------###
+
+###---------------------------------------------------------###
+#### neustädter moor ground truth comparision with trends ####
+###---------------------------------------------------------###
+
+#load WTD measurement time series
+wtd_nd=read.table('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/WTD_timeseries_groundtruth_updated.txt', sep='\t', header=T)
+summary(wtd_nd)
+
+#replace '.' with ','
+wtd_nd_repl=matrix(NA, nrow=nrow(wtd_nd), ncol=ncol(wtd_nd))
+r=5
+c=2
+
+for(r in seq(nrow(wtd_nd))){
+    for(c in seq(from=2, to=ncol(wtd_nd), by=2)){
+        wtd_nd_repl[r,c]<-as.numeric(str_replace(as.character(wtd_nd[r,c]), ',','.'))
+        }
+    } 
+#convert to numeric
+wtd_nd_repl[,2]=as.numeric(wtd_nd_repl[,2])
+
+c=1
+#install.packages('chron')
+library('chron')
+library('zoo')
+
+#build equally long time series and fill with NA
+min_date=as.Date('2014-06-01', format=c('%Y-%m-%d'))
+max_date=as.Date('2024-09-25', format=c('%Y-%m-%d'))
+
+wtd_ts_list=lapply(seq(from=1, to=ncol(wtd_nd)-1, by=2), function(c){
+    wtd_df=as.data.frame(as.character(wtd_nd[,c]))
+    colnames(wtd_df)=c('date')    
+    wtd_date=wtd_df %>% mutate (date = as.Date(lubridate::dmy(date)))
+    wtd_bind=cbind(wtd_date, as.numeric(wtd_nd[,c(c+1)]))
+    wtd_ts=as.data.frame(wtd_bind)
+    colnames(wtd_ts)=c('date',substr(colnames(wtd_nd)[c],2, c(nchar(colnames(wtd_nd)[c])-5)))
+
+    # create new time index 
+    time.index <- seq(min_date, max_date, by=as.difftime(1,units='days'))
+    time.index_df=as.data.frame(time.index)
+    colnames(time.index_df)=c('date')
+
+# combine index with data, and add missing rows to data    
+data.merge<- merge(wtd_ts, time.index_df, all=T, by="date" )
+    
+    
+    return(data.merge[1:3771,])
+})
+#remove if 2 measurements on one day (only two times)
+lapply(wtd_ts_list,nrow)
+l22=wtd_ts_list[[22]]
+l8=wtd_ts_list[[8]]
+duplicated(wtd_ts_list[[22]]$date)
+l22[3465:3475,]
+wtd_ts_list[[22]]=wtd_ts_list[[22]][-which(duplicated(l22$date)),]
+wtd_ts_list[[17]]=wtd_ts_list[[17]][-which(duplicated(wtd_ts_list[[17]]$date)),]
+
+#remove last NA row, except for one complete column
+for(l in c(seq(1,16),seq(18,21), seq(23,31))){
+    wtd_ts_list[[l]]<-wtd_ts_list[[l]][-nrow(wtd_ts_list[[l]]),]
+}
+
+colnames(l)
+#check NAs
+lapply(wtd_ts_list, function(l){
+    count_NA_var=which(is.na(l$date))
+    print(count_NA_var)
+})
+
+wtd_ts_list_bind=do.call(cbind,wtd_ts_list)
+wtd_ts_list_bind_clean=wtd_ts_list_bind[,-which(colnames(wtd_ts_list_bind)=="date")[2:31]]
+head(wtd_ts_list_bind_clean)
+
+library(lubridate)
+
+#write formatted dataframe
+saveRDS(wtd_ts_list, '/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/WTD_ts_updated.RDS')
+wtd_ts_list=readRDS('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/WTD_ts_updated.RDS')
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###---------------------------------------------------------------------------------------------------------###
+###calculate trends from wtd measurements
+###---------------------------------------------------------------------------------------------------------###
+#only for summer months
+
+li=7
+
+l=wtd_ts_list[[10]]
+m=6
+#y=2024
+lapply(wtd_ts_list,summary)
+
+wtd_slopes_all_list=lapply(seq(length(wtd_ts_list)), function(li){
+#wtd_slopes_all_list=lapply(c(seq(from=1, to=12),seq(from=17, to=25), seq(from=27, to=length(wtd_ts_list))), function(li){
+#wtd_slopes_all_list=lapply(c(seq(20),seq(from=26, to=29),seq(from=31, to=32),seq(from=35, to=36)), function(li){ #to=length(wtd_ts_list))), function(li){
+    print(li)
+    l=wtd_ts_list[[li]]
+    mm_slopes=lapply(seq(5,10), function(m){
+        print(m)
+        wtd_mm=lapply(seq(2014, 2024), function(y){
+            print(y)
+            filtered_date=l %>% filter(lubridate::month(date) == m & lubridate::year(date) == y)
+            wtd_med=median(filtered_date[,2], na.rm=T)
+            date_med=as.Date(lubridate::ym(format(filtered_date[1,1], "%Y-%m")))
+            date_med_df=data.frame(date=date_med, wtd_median=wtd_med, year=y)
+
+            return(date_med_df)
+        })
+        
+        wtd_mm_df=do.call(rbind, wtd_mm)  
+        #threshold for time series length >= 5 to avoid problems with SensSlope function
+        count_na=length(which(is.na(wtd_mm_df$wtd_median)))
+        nona_rows=-which(is.na(wtd_mm_df$wtd_median))
+        if(length(nona_rows)!=0){
+            start_y = min(wtd_mm_df[-which(is.na(wtd_mm_df$wtd_median)),]$year) 
+            stop_y = max(wtd_mm_df[-which(is.na(wtd_mm_df$wtd_median)),]$year) 
+        }else{
+            start_y = wtd_mm_df[1,]$year
+            stop_y = wtd_mm_df[nrow(wtd_mm_df),]$year
+        }
+
+
+        if(c(length(wtd_mm_df$year)-count_na)>5){
+            int_wtd_mm=senSlope(wtd_median ~ year , data=wtd_mm_df, na.action = na.exclude)$coefficients[1]
+            model_wtd_mm = senSlope(wtd_median ~ year , data=wtd_mm_df, na.action = na.exclude)
+            slope_wtd_mm=mannKen(wtd_mm_df$wtd_median)$sen.slope[1]
+            pval_wtd_mm=mannKen(wtd_mm_df$wtd_median)$p.value[1]
+            if(slope_wtd_mm>0){
+                Ssign=1
+            }else{
+                Ssign=-1
+            }
+            slope_stats=as.data.frame(cbind(logid=colnames(l)[2], month=m, slope_wtd_mm, int_wtd_mm, pval_wtd_mm, count=nrow(model_wtd_mm$model), Ssign=Ssign, start=start_y, stop=stop_y))
+        
+        }else{
+            slope_stats=as.data.frame(cbind(logid=colnames(l)[2], month=m,NA,NA,NA,count=c(nrow(wtd_mm_df)-count_na), Ssign=NA, start=start_y, stop=stop_y))
+        }
+
+        rownames(slope_stats)=(slope_stats$logid)
+        colnames(slope_stats)=c('logid','month','sSlope','intc','pval','count', 'Ssign', 'start', 'stop')
+        return(slope_stats)
+    })
+    mm_slopes_allmonth=do.call(rbind, mm_slopes)
+    return(mm_slopes_allmonth)
+})
+wtd_slopes_all_df=do.call(rbind, wtd_slopes_all_list)
+summary(wtd_ts_list[[l]])
+l=24
+l=25
+l=14
+
+ncol(slope_stats)
+
+#assign trends to point geometeries
+loc_wtd=st_read('/home/laurag/Arbeit/wwu/field_preparation/neustaedterMoor/2023-08-25_Datenweitergabe BUND DHM_Projekt Reversal/Pegelmesstellen_NM_082023.shp')
+summary(loc_wtd)
+wtd_slopes_all_df$logid
+colnames(wtd_slopes_all_df)
+loc_wtd_filtered=loc_wtd %>% filter(SerienNum %in% wtd_slopes_all_df$logid)
+id=539079
+wtd_coords_st_list=lapply(loc_wtd$SerienNum, function(id){
+    wtd_slopes_rosid=wtd_slopes_all_df[which(wtd_slopes_all_df$logid==id),]
+    loc_coords=loc_wtd[which(loc_wtd$SerienNum==id),]
+    wtd_coords_st=cbind(wtd_slopes_rosid, rep(loc_coords$geometry, nrow(wtd_slopes_rosid)))
+
+    return(wtd_coords_st)
+    })
+wtd_coords_st_df=as.data.frame(do.call(rbind,wtd_coords_st_list))
+for(i in seq(c(ncol(wtd_coords_st_df)-1))){
+        wtd_coords_st_df[,i]=as.numeric(wtd_coords_st_df[,i])
+    }
+
+wtd_coords_sf=st_as_sf(wtd_coords_st_df, geom = wtd_coords_st_df$geometry, crs=crs(loc_wtd))
+wtd_coords_sf
+
+#write all trends as simple features to one gpkg 
+st_write(wtd_coords_sf, '/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/wtd_trends_updated_pvalcorrected_medianbased.gpkg')
+#write trends as simple features per month
+lapply(seq(12), function(m){
+    wtd_coords_sf_month= wtd_coords_sf %>% filter(month==m)
+    st_write(wtd_coords_sf_month, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/mmedian_wtd_trends_',m,'.gpkg'))
+})
+#or read trends
+m =7
+wtd_coords_sf=st_read('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/wtd_trends_updated_pvalcorrected_medianbased.gpkg')
+wtd_coords_sf_month=st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/mmoean_wtd_trends_',m,'.gpkg'))
+
+#read peatland polygon (corine)
+path_in = '/home/laurag/Arbeit/wwu/data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/'
+all_peats=sf::st_read(paste0(path_in,'all_peatlands_small_size.shp'))
+id='EU_1709986'
+ns_peat=all_peats %>% filter(ID==id)
+pal_pn=c('goldenrod3','navyblue')
+m=7
+lapply(seq(12), function(m){
+    wtd_coords_sf_month= wtd_coords_sf %>% filter(month==m)
+
+ns_peat_trans=st_transform(ns_peat, crs=crs(wtd_coords_sf_month))
+#plot trend points only
+ggplot()+
+    geom_sf(data=ns_peat_trans, colour = 'black', fill='#FF000000', size=1)+ #aes(x =st_coordinates(st_geometry(ns_peat_trans))[,1], y= st_coordinates(st_geometry(ns_peat_trans))[,2])
+    myTheme +
+    geom_point(data=wtd_coords_sf_month, aes(x =st_coordinates(st_geometry(wtd_coords_sf_month))[,1], y= st_coordinates(st_geometry(wtd_coords_sf_month))[,2], col=Ssign, fill =Ssign),size =5, shape = 21)+
+    scale_color_steps2(low = '#070706', mid= 'grey50', high = 'navyblue')+
+    scale_fill_steps2(low = 'goldenrod3', mid= 'grey50', high = 'navyblue')
+})
+
+
+```
+
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###------------------------------------------------------------------------------------------------###
+#calculate trends from monthly median rasters (exported from GEE) for same period as WTD measurements
+###------------------------------------------------------------------------------------------------###
+#sta=1984
+#sto=2013
+
+#install.packages('wql')
+library('wql')
+#file_path='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/'
+file_path='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/NDVI_GEEdownload/timeseries/'
+file_name='nsm_square'
+#out_path='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/'
+out_path='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/'
+out_name='nms_square_ndvi_wqlmk_sslope'
+
+slopes_short_term_trends=lapply(seq(5,10), function(m){
+    #wtd_slopes_count9_month_sel= wtd_slopes_all_df_count9 %>% filter(month == m)
+    print(m)
+    #stop_options=unique(wtd_slopes_count9_month_sel$stop)
+    stop_options=c(2021)
+    #start_options=unique(wtd_slopes_count9_month_sel$start)
+    start_options=c(2017)
+    trend_rast_start=lapply(start_options, function(sta){
+        #print(sta)
+        trend_rast_stop=lapply(stop_options, function(sto){
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            rast_ts=rast(paste0(file_path, file_name, '_', m2d, '.tif'))
+            if(m==10){
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-9), c(nchar(names(filterd_years_rast))-6)))
+            }else{
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-8), c(nchar(names(filterd_years_rast))-5)))
+            }
+            
+            #ts_cell=as.data.frame(t(filterd_years_rast[1:ncell(filterd_years_rast)]))
+            #df_ts_cell=data.frame(cbind('year'=c(as.numeric(names(filterd_years_rast))),ts_cell))
+
+    #head(df_ts_cell)
+    #summary(df_ts_cell)
+    #df_ts_cell[,1]
+  #ce=3134
+  my_mannKen <- function(x){
+  mk_list= mannKen(x)
+  return(mk_list$sen.slope[1])
+  }
+  x_sens=app(filterd_years_rast, my_mannKen)
+  terra::writeRaster(x_sens, paste0(out_path, out_name, '_', m2d, '_', sta, '_', sto,'.tif'))
+
+        return(x_sens)
+        })
+        sens_stop=rast(trend_rast_stop)
+        return(sens_stop)
+    })
+    sens_stosta=rast(trend_rast_start)
+    return(sens_stosta)
+})
+
+###p-value
+slopes_short_term_trends=lapply(c(5,9,10), function(m){
+    #wtd_slopes_count9_month_sel= wtd_slopes_all_df_count9 %>% filter(month == m)
+    print(m)
+    #stop_options=unique(wtd_slopes_count9_month_sel$stop)
+    stop_options=c(2024)
+    #start_options=unique(wtd_slopes_count9_month_sel$start)
+    start_options=c(2014)
+    trend_rast_start=lapply(start_options, function(sta){
+        #print(sta)
+        trend_rast_stop=lapply(stop_options, function(sto){
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            if(m==10){
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-9), c(nchar(names(filterd_years_rast))-6)))
+            }else{
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-8), c(nchar(names(filterd_years_rast))-5)))
+            }
+            
+
+            my_mannKen <- function(x){
+                mk_list= mannKen(x)
+                return(mk_list$p.value[1])
+            }
+            x_sens=app(filterd_years_rast, my_mannKen)
+            #ce=134
+            #ts_cell=as.data.frame(t(filterd_years_rast[1:ncell(filterd_years_rast)]))
+            #df_ts_cell=data.frame(cbind('year'=c(as.numeric(names(filterd_years_rast))),ts_cell))
+
+            #version with longer calculation time, checking NAs
+            #vsm_sens_USGS=sapply(seq(2,length(df_ts_cell)), function(ce){
+            #if(length(which(is.na(df_ts_cell[,ce])))<c(length(names(filterd_years_rast))-1)){
+            #    Sslope_vsm_USGS=mannKen(df_ts_cell[,ce], plot = FALSE, type = c("slope"), pval= .05) 
+            #    ggplot(df_ts_cell, aes(x=df_ts_cell[,1], y=df_ts_cell[,ce])) +
+            #        geom_point()+
+            #        geom_smooth(method='lm', formula= y~x, col = 'red')
+            #    return(Sslope_vsm_USGS$sen.slope[1])
+            #}else{                
+            #    return(NA)
+            #}  
+            #})
+            #x_sens <- rast(ncol=ncol(filterd_years_rast), nrow=nrow(filterd_years_rast), xmin=xmin(filterd_years_rast), xmax=xmax(filterd_years_rast), ymin=ymin(filterd_years_rast), ymax=ymax(filterd_years_rast), res=res(filterd_years_rast))
+            #crs(x_sens) = crs(filterd_years_rast)
+            #values(x_sens) = vsm_sens_USGS
+            #terra::writeRaster(x_sens, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/nms_square2024_trends_wql_sslope_', m2d, '_', sta, '_', sto,'.tif'))
+        
+ 
+            #original SensSlope function, same as mannKen but CI instead of pval
+            #vsm_sens_USGS=sapply(seq(2,length(df_ts_cell)), function(ce){
+            #if(length(which(is.na(df_ts_cell[,ce])))<c(length(names(filterd_years_rast))-1)){
+            #    Sslope_vsm_USGS=senSlope(df_ts_cell[,ce] ~ df_ts_cell[,1], data=df_ts_cell, na.action = na.exclude)  
+            #    return(Sslope_vsm_USGS$slope.CI[1])
+            #}else{                
+                #print(ce)
+            #    return(NA)
+            #}  
+            #})
+            #vsm_sens_USGS_df=as.data.frame(vsm_sens_USGS)
+            #x_sens <- rast(ncol=ncol(filterd_years_rast), nrow=nrow(filterd_years_rast), xmin=xmin(filterd_years_rast), xmax=xmax(filterd_years_rast), ymin=ymin(filterd_years_rast), ymax=ymax(filterd_years_rast), res=res(filterd_years_rast))
+            #crs(x_sens) = crs(filterd_years_rast)
+            #values(x_sens) = vsm_sens_USGS
+
+            terra::writeRaster(x_sens, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/nms_square2024_ttrends_wqlmk_pval_', m2d, '_', sta, '_', sto,'.tif'))
+            return(x_sens)
+        })
+        sens_stop=rast(trend_rast_stop)
+        return(sens_stop)
+    })
+    sens_stosta=rast(trend_rast_start)
+    return(sens_stosta)
+})
+
+names(filterd_years_rast)
+names(rast_ts)
+
+#calculate significance
+#r_CIlow=rast('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/squared2024/nms_square2024_trends_CIlow_08_2014_2024.tif')
+#r_CIup=rast('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/squared2024/nms_square2024_trends_CIup_08_2014_2024.tif')
+
+r_cl=c(r_CIlow,r_CIup)
+r_CIlow[][]
+ce=
+#significance_cells=sapply(seq(1,ncell(r_CIlow)), function(ce){
+#    isTRUE((r_CIlow[][ce]*100) < 1 && (r_CIup[][ce]*100) > 1)
+#})
+app(r_cl, function(ce){isTRUE((r_cl[,,1][ce]*100) < 1 && (r_cl[,,2][ce]*100) > 1)})
+which(isTRUE(significance_cells))
+summary(significance_cells)
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###----------------------------------------------------------------------------###
+###----------------------------------------------------------------------------###
+#                          TRENDS & ANOMALIES
+###----------------------------------------------------------------------------###
+###----------------------------------------------------------------------------###
+
+
+
+###----------------------------------------------------------------------------###
+#1. plot trends for specific time periods
+###----------------------------------------------------------------------------###
+# graphical settings
+#theme
+blankTheme <- theme(legend.text = element_text(size = 8,angle=20),
+                                  #legend.title = element_text(size = 12), 
+                                  strip.text = element_text(size = 16),
+                                  legend.key.size = unit(0.8, 'cm'),
+                                  legend.position = 'bottom',
+                                  #axis.text=element_blank(),
+                                  axis.title = element_blank(),
+                                  axis.text.x = element_text(size = 14),
+                                  axis.text.y = element_text(size = 14),
+                                  panel.grid.major = element_blank(), 
+                                  panel.background = element_rect(fill = "white"))
+
+#colour palette
+pal <- colorRampPalette(c('goldenrod3','goldenrod3','goldenrod3',"#f7c973","#f7c973", "#f7bf59", '#ebe3a4', 'lightblue', "#209fb6", "#209fb6","#209fb6",'darkblue','darkblue','darkblue'))
+pal2 <- colorRampPalette(c('#ac5607','#ac5607','#ac5607',"#f08036","#f08036", "#f08036", '#e29a6a', '#acb8d6', "#668fe9", "#668fe9","#0404f1",'#0404f1','#0404f1','#0404f1'))
+pal_ndvi1 <- colorRampPalette(c('#927e23','#927e23','#927e23',"#ddcf0a","#ddcf0a", "#ddcf0a", '#e2e06a', '#a5d154', "#0ab318", "#0ab318","#045f18",'#045f18','#045f18','#045f18'))
+pal_ndvi <- colorRampPalette(c('#c85523','#c85523','#c85523',"#c76d31","#c76d31", "#fbf4c9", '#fbf4c9', '#bfc9c9', "#bfc9c9", "#95a17d","#95a17d",'#3c5941','#3c5941','#3c5941'))
+pal_ndvi <- colorRampPalette(c('#222524','#222524','#222524',"#899392","#899392", "#f5facc", '#f5facc', '#abbe82', "#abbe82", "#0ab318","#045f18",'#045f18','#045f18','#045f18'))
+
+
+scale_fill_fermenter_custom <- function(pal, na.value = '#00000000', guide = "coloursteps", aesthetics = "colour", ...) {
+  binned_scale("colour", "fermenter", ggplot2:::binned_pal(scales::manual_pal(unname(pal))), na.value = na.value, guide = guide, ...)  
+}
+
+plot_pal=pal
+
+#polygon boarder
+path_in = '/home/laurag/Arbeit/wwu/data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/'
+all_peats=sf::st_read(paste0(path_in,'all_peatlands_small_size.shp'))
+id='EU_1709986'
+peat_shape=all_peats %>% filter(ID==id)
+tl=1
+
+#point for line plot
+#ndwi
+wtd_coords_sf=st_read('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/wtd_trends_updated_pvalcorrected_medianbased.gpkg')
+wtd_coords_sf_df=as.data.frame(wtd_coords_sf)
+for(i in seq(c(ncol(wtd_coords_sf_df)-2))){
+    print(i)
+        wtd_coords_sf_df[,i]=as.numeric(wtd_coords_sf_df[,i])
+    }
+
+wtd_coords_sf_num=st_as_sf(wtd_coords_sf_df, geom= wtd_coords_sf_df$geom,crs=crs(wtd_coords_sf))
+wtd_coords_sf_num=wtd_coords_sf_num[,-10]
+colnames(wtd_coords_sf_num)
+is.numeric(wtd_coords_sf[,5])
+wtd_coords_sf_monthcount_sel=wtd_coords_sf_num[which(wtd_coords_sf_num$logid == 15684)[1],]
+
+#ndvi
+ve_coords=read_sf('/home/laurag/Arbeit/wwu/field_preparation/neustaedterMoor/selection_vegcov_nsm.gpkg')
+ve_coords=ve_coords[-3,]
+wtd_coords_sf_monthcount_sel=ve_coords[1,]
+
+#path settings, tif selection
+#path_tifs='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/'
+path_tifs='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/'
+tif_list=list.files(path_tifs, pattern = '.2013.')
+tif_list=tif_list[1:6]
+#tif_list=list.files('', pattern = '.sslope.')
+
+tl=1
+plot_tif_list=lapply(seq(length(tif_list)), function(tl){
+    tif_name=tif_list[[tl]]
+    m2d=substr(tif_name, start=c(nchar(tif_name)-15), stop=c(nchar(tif_name)-14))
+    m=as.numeric(m2d)
+#    wtd_coords_sf_monthcount_sel= wtd_coords_sf_num %>% filter(count >9) %>% filter(month == m)
+    sta=substr(tif_name, start=c(nchar(tif_name)-12), stop=c(nchar(tif_name)-9))
+    sto=substr(tif_name, start=c(nchar(tif_name)-7), stop=c(nchar(tif_name)-4))
+    #raster 
+    rast_sens = rast(paste0(path_tifs, tif_name))
+#     rast_sens = rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/', substr(tif_name,start=1, stop=c(nchar(tif_name)-16)) ,m2d, '_', sta, '_', sto,'.tif'))
+
+    peat_rast_summer_mean_masked=forestwatermasking_fun(rast_sens, forest_mask, water_mask)
+
+    peatr_sens_trans=project(peat_rast_summer_mean_masked, crs(rast_sens))
+    
+    
+    peat_shape_proj=st_transform(peat_shape, crs(peatr_sens_trans))
+    rast_sens_cropped=crop(peatr_sens_trans, peat_shape_proj, snap = 'near', touches = T, mask=T)    #stop_options=unique(wtd_coords_sf_monthcount_sel$stop)
+    names(rast_sens_cropped)=month.name[m]
+    #start_options=unique(wtd_coords_sf_monthcount_sel$start)
+    #trend_rast_start=lapply(start_options, function(sta){
+        print(sta)
+        #trend_rast_stop=lapply(stop_options, function(sto){
+            #m2d=sprintf("%02d", m)
+            #wtd_coords_sf_sel= wtd_coords_sf_monthcount_sel %>% filter(start == sta) %>% filter(stop == sto)
+        if(m==5){
+         p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                #scale_fill_stepsn(colours = pal(7), limits= c(-0.006,0.006), breaks =c(-0.006,-0.003,-0.001,0,0.001,0.003,0.006), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') +
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+ 
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = 'grey', size=3, na.value='#00000000')+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                facet_wrap(~lyr)+
+                #scale_fill_fermenter_custom(c('#f1904e','#0404f1'), n.breaks = 3,na.value='#00000000', limits= c(-1,1))+ #scale_colour_steps2(colours = pal(7), limits= c(-5,5), breaks =c(-5,-2.5,-1,0,1,2.5,5),na.value='#00000000')+
+                #ggtitle(month.name[m])+
+                scale_x_continuous(breaks = seq(-30, 30, by = 0.033))+
+                blankTheme +
+                theme(axis.text.y=element_blank())
+                #theme(axis.text=element_blank(), legend.position = 'none', panel.background = element_rect(fill = "white"))  
+        }else{
+            p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                #scale_fill_stepsn(colours = pal(7), limits= c(-0.006,0.006), breaks =c(-0.006,-0.003,-0.001,0,0.001,0.003,0.006), na.value='#00000000') + 
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = 'grey', size=3, na.value='#00000000')+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+                facet_wrap(~lyr)+
+                blankTheme +
+                theme(axis.ticks.y=element_blank())+
+                theme(axis.text.y=element_blank())
+
+        }
+            
+     #    })
+    #})
+    return(p)
+})
+#masked_trend_tif=c(plot_tif_list)
+#masked_trend_rat=rast(masked_trend_tif)
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+#ndvi
+#grid.arrange(plot_tif_list[[1]],plot_tif_list[[5]],plot_tif_list[[9]],plot_tif_list[[13]],plot_tif_list[[17]],plot_tif_list[[21]], nrow=1, ncol=6)
+grid.arrange(plot_tif_list[[3]],plot_tif_list[[7]],plot_tif_list[[11]],plot_tif_list[[15]],plot_tif_list[[19]],plot_tif_list[[23]], nrow=1, ncol=6)
+
+
+m2d=5
+sta=2014
+sto=2024 
+
+ggsave(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/plots/plot_wql_ndvi_', m2d, '_', sta, '_', sto,'.svg'), height = 9, width=18)
+
+#app() function, use multiple cores --> NOT WORKING?!?!?
+#names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-9), c(nchar(names(filterd_years_rast))-6)))
+
+#slope_wtd_mm=senSlope(filterd_years_rast ~ as.numeric(names(filterd_years_rast)), data=wtd_mm_df, na.action = na.exclude)
+#slope_wtd_mm=senSlope(filterd_years_rast, na.action = na.exclude)
+
+     #aes(x =st_coordinates(st_geometry(ns_peat_trans))[,1], y= st_coordinates(st_geometry(ns_peat_trans))[,2])
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###----------------------------------------------------------------------------###
+#2. Detection of the area affected by the measure 
+###----------------------------------------------------------------------------###
+#input: trends after re-wetting measure
+
+library('supercells')
+
+
+peat_shape_proj=st_transform(peat_shape, crs=CRS('epsg:4326'))
+
+#center coordinate of levee
+levee_point=st_point(x=c(8.66297,52.58196))
+levee_geom=st_geometry(levee_point, crs=crs(peat_shape_proj))
+levee_sf=st_as_sf(levee_geom, crs=crs(peat_shape_proj))
+#create buffer around levee
+levee_buff=st_buffer(levee_sf, dist= 300)
+levee_buff_sf=st_as_sf(levee_buff,crs=crs(r_anom_scaled))
+
+#ns_peat_trans=st_transform(ns_peat, crs=crs(r_anom_scaled))
+l=4
+
+#path settings, tif selection
+path_tifs='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/'
+
+
+tif_list=list.files(path_tifs, pattern = '.2013.')
+#tif_list=tif_list[1:6]
+tl=1
+
+plot_tif_list=lapply(seq(c(length(tif_list))), function(tl){
+  tif_name=tif_list[[tl]]
+    m2d=substr(tif_name, start=c(nchar(tif_name)-15), stop=c(nchar(tif_name)-14))
+    m=as.numeric(m2d)
+#    wtd_coords_sf_monthcount_sel= wtd_coords_sf_num %>% filter(count >9) %>% filter(month == m)
+    sta=substr(tif_name, start=c(nchar(tif_name)-12), stop=c(nchar(tif_name)-9))
+    sto=substr(tif_name, start=c(nchar(tif_name)-7), stop=c(nchar(tif_name)-4))
+    #raster 
+    rast_sens = rast(paste0(path_tifs, tif_name))
+#     rast_sens = rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/', substr(tif_name,start=1, stop=c(nchar(tif_name)-16)) ,m2d, '_', sta, '_', sto,'.tif'))
+
+    peat_rast_summer_mean_masked=forestwatermasking_fun(rast_sens, forest_mask, water_mask)
+
+    peatr_sens_trans=project(peat_rast_summer_mean_masked, crs(rast_sens))
+    
+    rast_sens_cropped=crop(peatr_sens_trans, peat_shape_proj, snap = 'near', touches = T, mask=T)    #stop_options=unique(wtd_coords_sf_monthcount_sel$stop)
+    names(rast_sens_cropped)=month.name[m]
+
+
+  r_sens_scaled=rast_sens_cropped*100
+#may: k=200, sep: k = 100, k(trends) = 33
+  r_sens_slic1 = supercells(r_sens_scaled, k = 55, compactness = 1, iter =15)
+#summary(r_anom_scaled)
+#plot(r_anom)
+  r_sens_slic1_sfc=st_geometry(r_sens_slic1)
+  r_sens_slic1_sf=st_as_sf(r_sens_slic1_sfc)
+#plot(r_sens_slic1_sf, add = TRUE)
+#summary()
+
+  #extract mean trend raster values per supercell
+  extracted_cellwise=terra::extract(rast_sens, r_sens_slic1_sf, fun=mean, xy=TRUE)
+  extracted_cellwise_sf=cbind(r_sens_slic1_sf,extracted_cellwise)
+
+  #plot(rast_pval_cropped)
+#ggplot()+
+#  geom_sf(data=extracted_cellwise_sf, aes(fill=lyr.1))+
+#  scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') #+ 
+#  plot(extracted_cellwise_sf[which(extracted_cellwise_sf$lyr.1==max(extracted_cellwise_sf$lyr.1)),])
+
+  #find super cell close to levee with maximum wetting trend
+  extracted_cellwise_sf_within_buff=extracted_cellwise_sf %>% filter(st_intersects(extracted_cellwise_sf,levee_buff_sf, sparse=FALSE)==TRUE)
+  rewetted_area=extracted_cellwise_sf_within_buff[which(extracted_cellwise_sf_within_buff$lyr.1==max(extracted_cellwise_sf_within_buff$lyr.1)),]
+  #summary(extracted_cellwise_sf_within_buff$lyr.1)
+
+#save rewetted area may
+  #st_write(rewetted_area, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][tl],'.gpkg')) 
+
+  if(m==5){
+         p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+#               
+                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = 'f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                facet_wrap(~lyr)+
+                #scale_fill_fermenter_custom(c('#f1904e','#0404f1'), n.breaks = 3,na.value='#00000000', limits= c(-1,1))+ #scale_colour_steps2(colours = pal(7), limits= c(-5,5), breaks =c(-5,-2.5,-1,0,1,2.5,5),na.value='#00000000')+
+                #ggtitle(month.name[m])+
+                scale_x_continuous(breaks = seq(-30, 30, by = 0.033))+
+                blankTheme +
+                theme(axis.text.y=element_blank())
+                #theme(axis.text=element_blank(), legend.position = 'none', panel.background = element_rect(fill = "white"))  
+        }else{
+            p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+                geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = 'f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+                facet_wrap(~lyr)+
+                blankTheme +
+                theme(axis.ticks.y=element_blank())+
+                theme(axis.text.y=element_blank())
+
+        }
+            
+     #    })
+    #})
+    return(p)
+
+})
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+###---------------------------------------------------------###
+#add selected area to ndvi trends
+path_tifs='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/'
+
+tif_list=list.files(path_tifs, pattern = '.2014.')
+#tif_list=tif_list[1:6]
+tl=1
+
+plot_tif_list=lapply(seq(length(tif_list)), function(tl){
+  tif_name=tif_list[[tl]]
+    m2d=substr(tif_name, start=c(nchar(tif_name)-15), stop=c(nchar(tif_name)-14))
+    m=as.numeric(m2d)
+#    wtd_coords_sf_monthcount_sel= wtd_coords_sf_num %>% filter(count >9) %>% filter(month == m)
+    sta=substr(tif_name, start=c(nchar(tif_name)-12), stop=c(nchar(tif_name)-9))
+    sto=substr(tif_name, start=c(nchar(tif_name)-7), stop=c(nchar(tif_name)-4))
+    #raster 
+    rast_sens = rast(paste0(path_tifs, tif_name))
+#     rast_sens = rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/', substr(tif_name,start=1, stop=c(nchar(tif_name)-16)) ,m2d, '_', sta, '_', sto,'.tif'))
+
+    peat_rast_summer_mean_masked=forestwatermasking_fun(rast_sens, forest_mask, water_mask)
+
+    peatr_sens_trans=project(peat_rast_summer_mean_masked, crs(rast_sens))
+    
+    rast_sens_cropped=crop(peatr_sens_trans, peat_shape_proj, snap = 'near', touches = T, mask=T)    #stop_options=unique(wtd_coords_sf_monthcount_sel$stop)
+    names(rast_sens_cropped)=month.name[m]
+#read rewetted area may
+  rewetted_area=st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][tl],'.gpkg')) 
+
+  if(m==5){
+         p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+#               
+                #geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                facet_wrap(~lyr)+
+                #scale_fill_fermenter_custom(c('#f1904e','#0404f1'), n.breaks = 3,na.value='#00000000', limits= c(-1,1))+ #scale_colour_steps2(colours = pal(7), limits= c(-5,5), breaks =c(-5,-2.5,-1,0,1,2.5,5),na.value='#00000000')+
+                #ggtitle(month.name[m])+
+                scale_x_continuous(breaks = seq(-30, 30, by = 0.033))+
+                blankTheme #+
+                #theme(axis.text.y=element_blank())
+                #theme(axis.text=element_blank(), legend.position = 'none', panel.background = element_rect(fill = "white"))  
+        }else{
+            p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+                #geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+                facet_wrap(~lyr)+
+                blankTheme +
+                theme(axis.ticks.y=element_blank())+
+                theme(axis.text.y=element_blank())
+
+        }
+            
+     #    })
+    #})
+    return(p)
+
+})
+
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###------------------------------------------------------------------------------------------###
+###                            calculate z-score anomalies                                   ###
+###------------------------------------------------------------------------------------------###
+#graphical theme definition
+myTheme <- theme(legend.text = element_text(size = 10), #, angle=20
+                                  legend.title = element_text(size = 12), 
+                                  strip.text = element_text(size = 12),
+                                  #legend.key.size = unit(2, 'cm'),
+                                  #legend.position = 'bottom',
+                                  axis.text=element_text(size=12),
+                                  axis.title = element_blank(),
+                                  panel.grid.major = element_blank(), 
+                                  panel.background = element_rect(fill = "#cccccc"))
+
+#1.2 working directory setzen
+#set a working directory where your R workspace is saved to when you close R Studio
+#setwd("C:/Users/marvi/OneDrive/Dokumente/WWU/Studienprojekt/R") #when using file pathes always use '/' not '\'
+#in this folder you can have subfolders for 'scripts' or 'input' or 'output' data or 'plots'
+
+
+
+#1.3 Pfad zu den tifs erstellen
+#save the path to the directory in which all NeustaedterMoor NDMI .tifs are stored on your computer
+# as a variable called i.e. 'path_NM'
+path_Neust._Moor = "/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/"
+
+wtd_coords_sf_monthcount_sel=ve_coords
+
+
+#1.4 Liste der tifs (also der Monate) erstellen
+#create a R list with all .tif names stored in one directory
+tif_names_list = list.files(path_Neust._Moor, pattern ="*.tif")
+filename_i=tif_names_list[[9]]
+mon=5
+l=27          
+          
+                    #2 Liste der Mittelwerte der tifs(einzelnen Monate) bis zum Ereignis/zur Maßnahme erstellen
+                    #Mittelwert bis zum bestimmten Zeitpunkt
+                    #Zeitpunkt des Ereignisses/der Maßnahme festlegen: 2013, WTD measurements: 2014/2015
+                    year_action = 2013
+                    list_means_per_month_action = lapply(tif_names_list[5:10], function(filename_i) {
+                      path_to_ith_file = paste0(path_Neust._Moor, filename_i)
+                      raster_stack_i=terra::rast(path_to_ith_file)
+
+                      selected_layers = names(raster_stack_i)[which(sapply(strsplit(names(raster_stack_i), "_"), 
+                                                       function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) < year_action)]
+                      selected_raster_stack = raster_stack_i[[selected_layers]]
+                      mean_selected = mean(selected_raster_stack, na.rm = TRUE) 
+                      names(mean_selected)= paste0('before_mean_action_', substr(filename_i,start=c(nchar(filename_i)-5), stop=c(nchar(filename_i)-4)))
+                      return(mean_selected)
+                    })
+
+                    means_per_month_action_stack = c(list_means_per_month_action) #rast(list_means_per_month_action)
+                    plot(means_per_month_action_stack) 
+                  
+                      
+                    
+                    
+                    #3 Liste der Standardabweichungen der tifs(einzelnen Monate) bis zum Ereignis/zur Maßnahme erstellen
+                    #Standardabweichung bis zum bestimmten Zeitpunkt
+                    #Zeitpunkt des Ereignisses/der Maßnahme festlegen
+                    year_action = 2013
+                    list_stdev_per_month_action = lapply(tif_names_list[5:10], function(filename_i) {
+                      path_to_ith_file = paste0(path_Neust._Moor,  "/", filename_i)
+                      raster_stack_i=terra::rast(path_to_ith_file)
+                      selected_layers = names(raster_stack_i)[which(sapply(strsplit(names(raster_stack_i), "_"), 
+                                                       function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) < year_action)]
+                      selected_raster_stack = raster_stack_i[[selected_layers]]
+                      stdev_selected = stdev(selected_raster_stack, na.rm = TRUE) 
+                      names(stdev_selected)= paste0('before_stdev_action_', filename_i)
+                      return(stdev_selected)
+                    })
+
+                    stdev_per_month_action_stack = c(list_stdev_per_month_action) #rast(list_stdev_per_month_action)
+                    plot(stdev_per_month_action_stack)
+
+                    
+                    #4 Liste der Anomalien der einzelnen Monate (der Jahre) für die gesamte Fläche erstellen (mean & stdev bis Ereignis/Maßnahme)
+                    # Berechnung Anomalien(gesamte Fläche;mean & stdev bis Ereignis/Maßnahme)
+                    mon=3
+                    l=25
+                    anom_ts_all_action=lapply(seq(1,length(tif_names_list[5:10])), function(mon){
+                      tif_list_sommerseason=tif_names_list[5:10]
+
+                      ts_month= terra::rast(paste0(path_Neust._Moor, "/", tif_list_sommerseason[[mon]]))
+                      values(ts_month)[which(values(ts_month)>1)]<-NA
+                      values(ts_month)[which(values(ts_month)< c(-1))]<-NA
+#length(which(is.na(values(ts_month))))
+
+#ggplot()+
+#  geom_spatraster(data=r_comb)+
+#  facet_wrap(~lyr)                     
+                      anom_ts_action=lapply(seq(nlyr(ts_month)), function(l){
+                        lyr=ts_month[[l]]
+                        #fun_anom=function(lyr, means_per_month_action_stack,stdev_per_month_action_stack, mon){
+                              anom_year_action=(lyr-means_per_month_action_stack[[mon]])/stdev_per_month_action_stack[[mon]]
+                        #      return(anom_res)
+                        #    }
+                        #anom_year_action=lapp(lyr, means_per_month_action_stack,stdev_per_month_action_stack, mon,fun=fun_anom)
+                        return(anom_year_action)
+                      })
+                      anom_ts_stack_action=rast(anom_ts_action)
+                      return(anom_ts_stack_action)
+                    }) 
+                    c(anom_ts_all_action)
+                    #summary base time_series
+lapply(seq(nlyr(ts_month)), function(n){min(ts_month[[n]], na.rm=T)})
+lapply(ts_month, summary)
+summary(anom_ts_all_action[[5]])
+
+
+
+###median anomalies before/after
+
+#before
+#selected_layers = names(anom_ts_stack_action)[which(sapply(strsplit(names(anom_ts_stack_action), "_"), 
+#                        function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) <= year_action)]
+#anom_before=anom_ts_stack_action[[which(names(anom_ts_stack_action) %in% selected_layers)]]                                                              
+#median_anom_all = terra::app(anom_before, fun = function(x) median(x, na.rm = TRUE))
+
+#load peatland shape (for plotting)
+all_peats=st_read('/home/laurag/Arbeit/wwu/data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/all_peatlands_small_size.shp')
+id='EU_1709986'
+peat_shape=all_peats[which(all_peats$ID == id),]
+peat_shape_proj=st_transform(peat_shape, crs='epsg:4326')
+
+#calculate all median anomalies after restoration
+median_anomaly_rast_list=lapply(seq(length(anom_ts_all_action)),function(l){
+#plot_tif_list=lapply(seq(length(anom_ts_all_action)),function(l){
+
+anom_ts_stack_action=anom_ts_all_action[[l]]
+selected_layers = names(anom_ts_stack_action)[which(sapply(strsplit(names(anom_ts_stack_action), "_"), 
+                        function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) >= year_action)]
+anom_after=anom_ts_stack_action[[which(names(anom_ts_stack_action) %in% selected_layers)]]
+#summary(anom_after)                                                              
+median_anom_all = terra::app(anom_after, fun = function(x) median(x, na.rm = TRUE))
+#summary(median_anom_all)
+
+masked_rast_fw=forestwatermasking_fun(median_anom_all, forest_mask, water_mask)
+
+median_anom_all_proj=project(masked_rast_fw, crs(peat_shape_proj))
+median_total_masked=mask(median_anom_all_proj, peat_shape_proj)
+
+rewetted_area=st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][l],'.gpkg')) 
+if(l==1){
+    p = ggplot() +
+     geom_spatraster(data=median_total_masked) +
+     #facet_wrap(~lyr)+
+     scale_fill_stepsn(colours = pal(7), limits= c(-6,6), breaks =c(-6,-3,-1,0,1,3,6),na.value='#00000000') + 
+     #geom_sf(data=swind_point, aes(colour =factor(trend_sign)))+
+     #scale_colour_manual(values=c('-1'='darkblue', '0'='#7c7541', '1'='darkred'))+
+     #scale_fill_gradient2(low = "#a36e0f", mid = "white", high = "#0b0b79", midpoint = 0, #space = "rgb",
+     #   na.value = "#cccccc", guide = "colourbar", limits= c(-0.5,0.5), breaks =c(-0.5,-0.25,0,0.25,0.5)) +
+     geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+     geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[2,], shape= 21, fill = '#af082c', size=3, na.value='#00000000')+
+     #coord_sf(xlim = c(ext(median_total_masked)$xmin-1000, ext(median_total_masked)$xmax+1000), ylim = c(ext(median_total_masked)$ymin-50, ext(median_total_masked)$ymax+50), expand = TRUE) +
+     coord_sf(ylim = c(52.56, 52.61))+
+     #scale_x_continuous(breaks = seq(-30, 30, by = 0.025))+
+     labs(fill = "Z-score Anomalies [NDWI]", title = month.name[5:10][l])+
+     scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+     myTheme +
+     theme(panel.background = element_rect(fill = "white"), legend.position = 'bottom',
+            axis.text.y = element_blank())
+}else{
+
+    p = ggplot() +
+     geom_spatraster(data=median_total_masked) +
+     #facet_wrap(~lyr)+
+     scale_fill_stepsn(colours = pal(7), limits= c(-6,6), breaks =c(-6,-3,-1,0,1,3,6),na.value='#00000000') + 
+     #geom_sf(data=swind_point, aes(colour =factor(trend_sign)))+
+     #scale_colour_manual(values=c('-1'='darkblue', '0'='#7c7541', '1'='darkred'))+
+     #scale_fill_gradient2(low = "#a36e0f", mid = "white", high = "#0b0b79", midpoint = 0, #space = "rgb",
+     #   na.value = "#cccccc", guide = "colourbar", limits= c(-0.5,0.5), breaks =c(-0.5,-0.25,0,0.25,0.5)) +
+     geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+     geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[2,], shape= 21, fill = '#af082c', size=3, na.value='#00000000')+
+     #coord_sf(xlim = c(ext(median_total_masked)$xmin-1000, ext(median_total_masked)$xmax+1000), ylim = c(ext(median_total_masked)$ymin-50, ext(median_total_masked)$ymax+50), expand = TRUE) +
+     coord_sf(ylim = c(52.56, 52.61))+
+     #scale_x_continuous(breaks = seq(-30, 30, by = 0.025))+
+     labs(fill = "Z-score Anomalies [NDWI]", title = month.name[5:10][l])+
+     scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+     myTheme +
+     theme(panel.background = element_rect(fill = "white"), legend.position = 'bottom',
+            axis.text.y = element_blank(), axis.ticks.y =  element_blank())
+
+}
+
+
+
+
+ #ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/spatial_median_anom_',month.abb[5:10][l],'.svg'),
+ #  width = 10, # The width of the plot in inches
+# height = 5)
+
+#return(p)
+return(median_total_masked)
+})
+
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+l=1
+#install.packages('effsize')
+library('effsize')
+#plot_tif_list=lapply(seq(length(median_anomaly_rast_list)), function(l){
+hedges_list=lapply(seq(length(median_anomaly_rast_list)), function(l){
+#5.1 Zuschneiden der Flächen auf Maßnahme
+                    shapefile_path = st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][l],'.gpkg')) 
+
+                    #Einlesen des Shapefiles
+                    rewetted_area = vect(shapefile_path)
+
+                    median_total_masked_after = mask(median_anomaly_rast_list[[l]], rewetted_area) # mask(anom_ts_all_action_stack, polygon_data)
+                    #plot(median_total_masked_after)
+                    
+                    #5.2 Zuschneiden außerhalb der Maßnahmenfläche
+                    anom_ts_all_stack_action_after_inverse_crop = mask(median_anomaly_rast_list[[l]], rewetted_area, inverse = TRUE)
+                    #plot(anom_ts_all_stack_action_after_inverse_crop) 
+
+                    #violin plot
+                    med_anom_int_b=cbind(median_total_masked_after[], rep('internal',nrow(median_total_masked_after[])))
+                    med_anom_ext_b=cbind(anom_ts_all_stack_action_after_inverse_crop[], rep('external',nrow(anom_ts_all_stack_action_after_inverse_crop[])))
+                    #colnames(med_anom_int_b)
+                    anom_all=rbind(med_anom_int_b,med_anom_ext_b)
+                    colnames(anom_all)=c('anom', 'area_id')
+                    anom_all_df=as.data.frame(anom_all)
+                    anom_all_df[,2]=as.factor(anom_all_df[,2])
+
+                    anom_all_df_nona=anom_all_df[complete.cases(anom_all_df),]
+                    anom_all_df_nona[,1]=as.numeric(anom_all_df_nona[,1])
+                    #summary(anom_all_df_nona)
+col_vec_np=c("#8b8989","#474646")
+if(l==1){
+p=ggplot(anom_all_df_nona, aes(area_id, anom, fill=area_id)) + geom_violin() +
+  #geom_hline(yintercept=0)+
+  stat_summary(fun.data="mean_sdl",  geom="errorbar", width=0.3, color = 'black') + #errorbar , size=0.5
+  stat_summary(fun.data="mean_sdl",  geom="pointrange", size=0.5, color = 'black') +
+  #scale_fill_manual(values=c('#336600','#99FF00')) +
+  scale_fill_manual(values=col_vec_np) +
+  ylim(-2.5,7.5)+
+  theme_classic() +
+  theme(
+    plot.title = element_text(color = "#050505", size = 20, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(face = "bold.italic", hjust = 0.5),
+    axis.text = element_text(size = 24),
+    legend.title =element_text(size = 22),
+    legend.text =element_text(size = 22),
+    axis.title = element_text(size = 22), 
+    legend.position = 'none',
+    plot.caption = element_text(face = "italic")
+  )+ labs(
+    title = "",
+    #subtitle = "Made by Appsilon",
+    #caption = "Source: MTCars dataset",
+    x = "",
+    y = "Median NDWI anomalies"
+  )
+}else{
+    p=ggplot(anom_all_df_nona, aes(area_id, anom, fill=area_id)) + geom_violin() +
+  #geom_hline(yintercept=0)+
+  stat_summary(fun.data="mean_sdl",  geom="errorbar", width=0.3, color = 'black') + #errorbar , size=0.5
+  stat_summary(fun.data="mean_sdl",  geom="pointrange", size=0.5, color = 'black') +
+  #scale_fill_manual(values=c('#336600','#99FF00')) +
+  scale_fill_manual(values=col_vec_np) +
+  ylim(-2.5,7.5)+
+  theme_classic() +
+  theme(
+    plot.title = element_text(color = "#050505", size = 20, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(face = "bold.italic", hjust = 0.5),
+    axis.text.x = element_text(size = 24),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.line.y = element_blank(),
+    legend.title =element_text(size = 22),
+    legend.text =element_text(size = 22),
+    axis.title.y = element_blank(), 
+    legend.position = 'none',
+    plot.caption = element_text(face = "italic")
+  )+ labs(
+    title = "",
+    #subtitle = "Made by Appsilon",
+    #caption = "Source: MTCars dataset",
+    x = "",
+    y = "Median NDWI anomalies"
+  )
+}
+
+#ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/violin_anom_comparision_supercell_v2_',month.abb[5:10][l],'.svg'),
+#   width = 10, # The width of the plot in inches
+#   height = 5)
+
+#kruskal-wallis nonparametric rank sum
+    df_out_in=as.data.frame(rbind(cbind(as.numeric(median_total_masked_after[]),rep('action', length(median_total_masked_after[]))), cbind(as.numeric(anom_ts_all_stack_action_after_inverse_crop[]),rep('outside', length(anom_ts_all_stack_action_after_inverse_crop[])))))
+    df_out_in[,1]=as.numeric(df_out_in[,1])
+    df_out_in[,2]=as.factor(df_out_in[,2])
+    df_out_in_nona=df_out_in[-which(is.na(df_out_in[,1])),]
+    #levels(df_out_in[,2])
+    colnames(df_out_in_nona) =c('ndwi','category')
+    df_out_in_nona[,1]=as.numeric(df_out_in_nona[,1])
+    #summary(df_out_in_nona)
+    wilcox_out=wilcox.test(anom_all_df_nona$anom~anom_all_df_nona$area_id)
+    print(wilcox_out)
+    hedges_g_out=cohen.d(anom_all_df_nona$anom~anom_all_df_nona$area_id,pooled=T, hedges.correction=TRUE)
+
+    #print(kruskal.test(anom_all_df_nona$anom~anom_all_df_nona$area_id) ) 
+    return(hedges_g_out[4])
+})
+hedges_all=do.call(rbind,hedges_list)
+hedges_all_bind=cbind(hedgesg=unlist(hedges_all_df[,1]), month=c(month.name[5:10]))
+hedges_all_df=as.data.frame(hedges_all_bind)
+hedges_all_df[,1]=as.numeric(hedges_all_df[,1])
+
+write.csv(hedges_all_df, '/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/anom_comparision_hedges_g.csv')
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/violin_anom_comparision_supercell_v2_all.svg'),
+   width = 10, # The width of the plot in inches
+   height = 5)
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+
+###------------------
+# Extract anomalies at two coordinates (x, y)
+###------------------
+
+#two coordinates: wtd_coords_sf_monthcount_sel
+
+
+plot_tif_list=lapply(seq(6), function(l){
+                    pixel_anomalies_extern = terra::extract(anom_ts_all_action[[l]], wtd_coords_sf_monthcount_sel[1,])
+                    pixel_anomalies_intern = terra::extract(anom_ts_all_action[[l]], wtd_coords_sf_monthcount_sel[2,])
+                    pix_anom_bind=rbind(c(pixel_anomalies_extern, 'ext'),c(pixel_anomalies_intern, 'int'))
+                    
+                    pixel_anomalies=pix_anom_bind
+                    t_pixel_anomalies = t(pixel_anomalies)
+                    df_t_pixel_anomalies = as.data.frame(t_pixel_anomalies)
+                    colnames(df_t_pixel_anomalies)=c(unlist(df_t_pixel_anomalies[nrow(df_t_pixel_anomalies),1]), unlist(df_t_pixel_anomalies[nrow(df_t_pixel_anomalies),2]))
+                    df_t_pixel_anomalies=df_t_pixel_anomalies[-nrow(df_t_pixel_anomalies),]
+                    if(l==6){
+                      df_t_pixel_anomalies_filtered = df_t_pixel_anomalies %>%
+                      #filter(!is.na(V1)) %>%
+                        mutate(date = substr(rownames(.),start=c(nchar(rownames(.))-9),stop=c(nchar(rownames(.))-6)))
+                    }else{
+                      df_t_pixel_anomalies_filtered = df_t_pixel_anomalies %>%
+                      #filter(!is.na(V1)) %>%
+                        mutate(date = substr(rownames(.),start=c(nchar(rownames(.))-8),stop=c(nchar(rownames(.))-5)))
+                    }
+                     #%>%
+                      #rename(value = .[,1])
+                    df_t_pixel_anomalies_filtered=df_t_pixel_anomalies_filtered[-1,]
+
+                    # Zeilenindex entfernen
+                    colnames(df_t_pixel_anomalies_filtered) = c('ext','int','date')
+                    
+                    # Überprüfen der Änderungen
+                    #print(head(df_t_pixel_anomalies_filtered))
+                    
+                    # Spalten vertauschen
+                    #df_t_pixel_anomalies_filtered = df_t_pixel_anomalies_filtered[, c("date", "value")]
+                    
+                    # Überprüfen der Änderungen
+                    #print(head(df_t_pixel_anomalies_filtered))
+                    
+                    # Spalte 'date' neu zuweisen
+                    #df_t_pixel_anomalies_filtered$date = sapply(strsplit(df_t_pixel_anomalies_filtered$date, "_"), function(x) x[2])
+                    #df_t_pixel_anomalies_filtered$date = sapply(strsplit(df_t_pixel_anomalies_filtered$date, "-"), function(x){paste0(x[1], "_", x[2])})
+                    # Monat mit führender Null entfernen
+                    #df_t_pixel_anomalies_filtered$date = str_replace(df_t_pixel_anomalies_filtered$date, "_010", "_10")
+                    #df_t_pixel_anomalies_filtered$date = str_replace(df_t_pixel_anomalies_filtered$date, "_011", "_11")
+                    
+                    
+                    #df_t_pixel_anomalies_filtered_sorted = df_t_pixel_anomalies_filtered %>%
+                    #  arrange(date)
+                    
+                    # Ergebnis ausgeben
+                    #print(head(df_t_pixel_anomalies_filtered_sorted))
+                    
+                    # Umwandlung der "date"-Spalte in ein Datum
+                    df_t_pixel_anomalies_filtered_bind=rbind(cbind(unlist(unname(df_t_pixel_anomalies_filtered$ext)), df_t_pixel_anomalies_filtered$date, rep('ext', nrow(df_t_pixel_anomalies_filtered))),
+                        cbind(unlist(unname(df_t_pixel_anomalies_filtered$int)), df_t_pixel_anomalies_filtered$date, rep('int', nrow(df_t_pixel_anomalies_filtered))))
+                    colnames(df_t_pixel_anomalies_filtered_bind) = c('NDWI_anomalies','date','id')
+                    df_t_pixel_anomalies_filtered_bind_df=as.data.frame(df_t_pixel_anomalies_filtered_bind)
+                    
+                    #rownames(df_t_pixel_anomalies_filtered)=df_t_pixel_anomalies_filtered$date
+                    df_t_pixel_anomalies_filtered_bind_df$date = as.Date(paste(df_t_pixel_anomalies_filtered_bind_df$date, sprintf("%02d", l),"01", sep = "_"), format = "%Y_%m_%d")
+                    df_t_pixel_anomalies_filtered_bind_df$NDWI_anomalies = as.numeric(df_t_pixel_anomalies_filtered_bind_df$NDWI_anomalies)
+                    df_t_pixel_anomalies_filtered_bind_df$id = as.factor(df_t_pixel_anomalies_filtered_bind_df$id)
+
+###------------------
+#line plot anomalies internal vs external
+###------------------
+
+#if(sens_USGS_sig_mon$coefficients[2]>0){
+#  col_vec_np=c("#2d2e30", "darkcyan")
+#}else{
+#  col_vec_np=c("#2d2e30", "#b48306")
+#}
+#col_vec_np=c("#b48306", "darkcyan")
+
+df_t_pixel_anomalies_filtered_bind_df_nona=df_t_pixel_anomalies_filtered_bind_df[complete.cases(df_t_pixel_anomalies_filtered_bind_df),]
+if(l==1){
+p=ggplot()+
+  #geom_function(fun = ~ sens_USGS_sig_mon$coefficients[2]*.x+sens_USGS_sig_mon$coefficients[1], aes(color='Trend'), linewidth=1.5)+
+  geom_line(data=df_t_pixel_anomalies_filtered_bind_df_nona, aes(x=date, y=NDWI_anomalies, color = id), linewidth = 1.5)+ #  
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[1:37,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#af082c", linetype = "dashed", linewidth = 0.7) + #efb752
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[38:74,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#f78504", linetype = "dashed", linewidth = 0.7) +#linetype = "dashed",
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text=element_text(size=20),
+        axis.title=element_blank(), plot.title = element_text(size=22),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-2,10)+
+  #xlim(1982,2022)+
+  scale_colour_manual("",values=c('#af082c', '#f78504'))+
+  #annotate(geom="text", x=2013, y=-0.5, label=paste0('Sens Slope [NDWI/yr] = ',round(sens_USGS_sig_mon$coefficients[2], digits=5)), size=7)+
+  geom_vline(xintercept=as.Date('2013_01_01', , format = "%Y_%m_%d"), color='black')+
+  annotate(geom="text", x=as.Date('2013_01_01', , format = "%Y_%m_%d"), y=9, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0, color='black')+
+  labs(#title = "Anomalien für das ausgewählte Pixel",
+                           x = "Date",
+                           y = "Z-score anomalies [NDWI]")
+
+}else{
+p=ggplot()+
+  #geom_function(fun = ~ sens_USGS_sig_mon$coefficients[2]*.x+sens_USGS_sig_mon$coefficients[1], aes(color='Trend'), linewidth=1.5)+
+  geom_line(data=df_t_pixel_anomalies_filtered_bind_df_nona, aes(x=date, y=NDWI_anomalies, color = id), linewidth = 1.5)+ #  
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[1:37,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#af082c", linetype = "dashed", linewidth = 0.7) + #efb752
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[38:74,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#f78504", linetype = "dashed", linewidth = 0.7) +#linetype = "dashed",
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text=element_text(size=20),
+        axis.title=element_blank(), plot.title = element_text(size=22),axis.line.y=element_blank(),
+        axis.text.y=element_blank(),axis.ticks.y=element_blank(),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-2,10)+
+  #xlim(1982,2022)+
+  scale_colour_manual("",values=c('#af082c', '#f78504'))+
+  #annotate(geom="text", x=2013, y=-0.5, label=paste0('Sens Slope [NDWI/yr] = ',round(sens_USGS_sig_mon$coefficients[2], digits=5)), size=7)+
+  geom_vline(xintercept=as.Date('2013_01_01', , format = "%Y_%m_%d"), color='black')+
+  annotate(geom="text", x=as.Date('2013_01_01', , format = "%Y_%m_%d"), y=9, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0, color='black')+
+  labs(#title = "Anomalien für das ausgewählte Pixel",
+                           x = "Date",
+                           y = "Z-score anomalies [NDWI]")
+}
+
+  #geom_point(aes(x=Year, y=NDWI, color = 'NDWI'), size = 2)+
+  #ggtitle(month.name[as.numeric(as.character(month_i))])
+
+ #ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/anom_point_comparision_',month.abb[5:10][l],'.svg'),
+ #  width = 10, # The width of the plot in inches
+ #  height = 5)
+ return(p)
+})
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+
+```
+
+
+```{r, eval = T, echo = F, warning = F, message = F}
+###------------------------------------------------------------------------###
+#before/after trend comparision - time series and trends
+###------------------------------------------------------------------------###
+
+#originally picked by Marvin R.
+xy_sf=st_read('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/restoration/measures/points_in_out.gpkg')
+xy_sf=xy_sf[2,]
+
+#vegetation plots
+ve_coords=read_sf('/home/laurag/Arbeit/wwu/field_preparation/neustaedterMoor/selection_vegcov_nsm.gpkg')
+ve_coords=ve_coords[-3,]
+wtd_coords_sf_monthcount_sel=ve_coords[1,]
+xy_sf=wtd_coords_sf_monthcount_sel
+
+
+#water tabel level measurements
+wtd_coords_sf=st_read('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/WTD_NeustaedterMoor/wtd_trends_updated_pvalcorrected_medianbased.gpkg')
+wtd_coords_sf_df=as.data.frame(wtd_coords_sf)
+for(i in seq(c(ncol(wtd_coords_sf_df)-2))){
+    print(i)
+        wtd_coords_sf_df[,i]=as.numeric(wtd_coords_sf_df[,i])
+    }
+
+wtd_coords_sf_num=st_as_sf(wtd_coords_sf_df, geom= wtd_coords_sf_df$geom,crs=crs(wtd_coords_sf))
+wtd_coords_sf_num=wtd_coords_sf_num[,-10]
+colnames(wtd_coords_sf_num)
+is.numeric(wtd_coords_sf[,5])
+wtd_coords_sf_monthcount_sel=wtd_coords_sf_num[which(wtd_coords_sf_num$logid == 15684)[1],]
+xy_sf=wtd_coords_sf_monthcount_sel
+
+plot_tif_list=lapply(seq(5,10), function(m){
+    print(m)
+
+    sta=c(1984)
+    year_action=c(2013)
+    #year_action_a=c(2014)
+    sto=c(2024)
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            #rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/NDVI_GEEdownload/timeseries/nsm_square_', m2d,'.tif'))
+
+            if(m==10){
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-9), c(nchar(names(filterd_before))-6)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-9), c(nchar(names(filterd_after))-6)))
+            }else{
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = sta, to = year_action)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-8), c(nchar(names(filterd_before))-5)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-8), c(nchar(names(filterd_after))-5)))
+            }
+            
+            
+#use sensSlope_usgs function since we need intercept for plotting trend lines
+#derive after trends for one point within area affected by rewetting
+    #ex_ts_after = terra::extract(filterd_after, xy_sf[2,], na.rm=TRUE)
+    ex_ts_after = terra::extract(filterd_after, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df_after=as.data.frame(cbind(t(ex_ts_after),rownames(t(ex_ts_after))))
+     cell_ts_df_after=cell_ts_df_after[-1,]
+    colnames(cell_ts_df_after)=c('NDVI', 'Year')
+    cell_ts_df_after[,1]=as.numeric(cell_ts_df_after[,1])
+    cell_ts_df_after[,2]=as.numeric(cell_ts_df_after[,2])
+      sens_USGS_sig_mon_after=senSlope(NDVI ~ Year, data=cell_ts_df_after, na.action = na.exclude)
+
+#derive before trends for one point within area affected by rewetting
+     #ex_ts_before = terra::extract(filterd_before, xy_sf[2,], na.rm=TRUE)
+      ex_ts_before = terra::extract(filterd_before, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df=as.data.frame(cbind(t(ex_ts_before),rownames(t(ex_ts_before))))
+     cell_ts_df=cell_ts_df[-1,]
+    colnames(cell_ts_df)=c('NDVI', 'Year')
+    cell_ts_df[,1]=as.numeric(cell_ts_df[,1])
+    cell_ts_df[,2]=as.numeric(cell_ts_df[,2])
+    sens_USGS_sig_mon_before=senSlope(NDVI ~ Year, data=cell_ts_df, na.action = na.exclude)
+
+#restructure dataframe, add before-after category
+cell_ts_df_b_cat=cbind(cell_ts_df, rep('before',nrow(cell_ts_df)))
+#colnames(cell_ts_df_b_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_b_cat)=c('NDVI', 'Year','category')
+
+cell_ts_df_a_cat=cbind(cell_ts_df_after, rep('after',nrow(cell_ts_df_after)))
+#colnames(cell_ts_df_a_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_a_cat)=c('NDVI', 'Year','category')
+
+
+cell_ts_df_ab_cat=rbind(cell_ts_df_b_cat,cell_ts_df_a_cat)
+cell_ts_df_ab_cat_df=as.data.frame(cell_ts_df_ab_cat)
+cell_ts_df_ab_cat_df[,3]=as.factor(cell_ts_df_ab_cat_df[,3])
+
+
+cell_ts_df_ab_cat_df_nona=cell_ts_df_ab_cat_df[which(complete.cases(cell_ts_df_ab_cat_df)),]
+
+if(sens_USGS_sig_mon_after$coefficients[2]>c(0.01)){ #sens_USGS_sig_mon_before$coefficients[2]+
+#if(sens_USGS_sig_mon_before$coefficients[2]>0){
+  #col_vec_np=c("darkblue","lightblue", "lightblue","darkblue")
+  col_vec_np=c('#045f18','#a5d154', '#a5d154','#045f18')
+  #pal_ndvi <- colorRampPalette(c('#927e23','#927e23','#927e23',"#ddcf0a","#ddcf0a", "#ddcf0a", '#e2e06a', '#a5d154', "#0ab318", "#0ab318","#045f18",'#045f18','#045f18','#045f18'))
+}else if(sens_USGS_sig_mon_after$coefficients[2]>c(0.01) & sens_USGS_sig_mon_before$coefficients[2]>c(0.01)){
+    col_vec_np=c('#045f18','#045f18', '#045f18','#045f18')
+}else{
+  #col_vec_np=c("darkblue","#b48306", "#b48306","darkblue")
+col_vec_np=c('#a5d154','#a5d154', '#a5d154','#a5d154')
+
+}
+if(m==5){
+p=ggplot(cell_ts_df_ab_cat_df_nona)+
+  geom_function(fun = ~ sens_USGS_sig_mon_before$coefficients[2]*.x+sens_USGS_sig_mon_before$coefficients[1], aes(color='before'), linewidth=1)+
+  geom_function(fun = ~ sens_USGS_sig_mon_after$coefficients[2]*.x+sens_USGS_sig_mon_after$coefficients[1], aes(color='after'), linewidth=1)+
+  geom_line(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='before'),], aes(x=Year, y=NDVI, color = 'before'), linewidth = 1.5)+ # 
+  geom_line(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='after'),], aes(x=Year, y=NDVI, color = 'after'), linewidth = 1.5)+ 
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text=element_text(size=20), axis.title.x=element_blank(),
+        axis.title=element_text(size=22,face="bold"), plot.title = element_text(size=22),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-0.2,1)+ #ylim(-0.6,0.6)+
+  xlim(1982,2024)+
+  scale_colour_manual("",values=col_vec_np)+
+  #annotate(geom="text", x=2013, y=0.39, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  annotate(geom="text", x=2013, y=1, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0.0, color='#323233')+
+  geom_vline(xintercept=2013, color='#26508e')+
+  geom_point(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='before'),], aes(x=Year, y=NDVI, color = 'before'), size = 2)+ 
+  geom_point(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='after'),],aes(x=Year, y=NDVI, color = 'after'), size = 2)
+}else{
+    p=ggplot(cell_ts_df_ab_cat_df_nona)+
+  geom_function(fun = ~ sens_USGS_sig_mon_before$coefficients[2]*.x+sens_USGS_sig_mon_before$coefficients[1], aes(color='before'), linewidth=1)+
+  geom_function(fun = ~ sens_USGS_sig_mon_after$coefficients[2]*.x+sens_USGS_sig_mon_after$coefficients[1], aes(color='after'), linewidth=1)+
+  geom_line(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='before'),], aes(x=Year, y=NDVI, color = 'before'), linewidth = 1.5)+ # 
+  geom_line(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='after'),], aes(x=Year, y=NDVI, color = 'after'), linewidth = 1.5)+ 
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text.x=element_text(size=20), axis.text.y=element_blank(),
+        axis.ticks.y=element_blank(), axis.line.y=element_blank(),
+        axis.title=element_blank(), plot.title = element_text(size=22),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-0.2,1)+ #ylim(-0.6,0.6)+
+  xlim(1982,2024)+
+  scale_colour_manual("",values=col_vec_np)+
+  #annotate(geom="text", x=2013, y=0.39, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  annotate(geom="text", x=2013, y=1, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0.0, color='#323233')+
+  geom_vline(xintercept=2013, color='#26508e')+
+  geom_point(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='before'),], aes(x=Year, y=NDVI, color = 'before'), size = 2)+ 
+  geom_point(data=cell_ts_df_ab_cat_df_nona[which(cell_ts_df_ab_cat_df_nona$category=='after'),],aes(x=Year, y=NDVI, color = 'after'), size = 2)
+}
+
+  #ggtitle(month.name[as.numeric(as.character(month_i))])
+return(p)
+#ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/plots/trendlines_before_after_ndvi_slopediff01',month.abb[m],'.svg'),
+#ggsave(file = paste0('//home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/trendlines_before_after_',month.abb[m],'.svg'),
+   #width = 10, # The width of the plot in inches
+  # height = 5)  
+ 
+  })
+
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6, heights=c(5))
+
+
+```
+```{r, eval = T, echo = F, warning = F, message = F}
+
+###------------------------------------------------------------------------###
+#plot Climatic Water Balance for all month
+###------------------------------------------------------------------------###
+xy_sf=st_read('/home/laurag/Arbeit/wwu/field_preparation/neustaedterMoor/selection_vegcov_nsm.gpkg')
+
+
+#pal_cwb <- colorRampPalette(c('#927e23','#927e23','#927e23',"#ddcf0a","#ddcf0a", "#ddcf0a", '#e2e06a', '#a5d154', "#0ab318", "#0ab318","#045f18",'#045f18','#045f18','#045f18'))
+#col_vec_cwb=c('#e6bb1f', '#9cb26b','#5a6a37', '#f77931', '#9e3d04', '#333737')
+col_vec_cwb=c('#e6bb1f', '#78a57b','#07635b', '#25b7db', '#04549e', '#333737')
+m=5
+all_monthly_cwb_ts=lapply(seq(5,10), function(m){
+    print(m)
+
+    sta=c(1984)
+    year_action=c(2013)
+    #year_action_a=c(2014)
+    sto=c(2024)
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            #rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/GEEdownload/cwb_', m2d,'.tif'))
+
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = year_action)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-9), c(nchar(names(filterd_before))-6)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-9), c(nchar(names(filterd_after))-6)))
+            
+            
+            
+#use sensSlope_usgs function since we need intercept for plotting trend lines
+#derive after trends for one point within area affected by rewetting
+    #ex_ts_after = terra::extract(filterd_after, xy_sf[2,], na.rm=TRUE)
+    ex_ts_after = terra::extract(filterd_after, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df_after=as.data.frame(cbind(t(ex_ts_after),rownames(t(ex_ts_after))))
+     cell_ts_df_after=cell_ts_df_after[-1,]
+    colnames(cell_ts_df_after)=c('CWB', 'Year')
+    cell_ts_df_after[,1]=as.numeric(cell_ts_df_after[,1])
+    cell_ts_df_after[,2]=as.numeric(cell_ts_df_after[,2])
+      sens_USGS_sig_mon_after=senSlope(CWB ~ Year, data=cell_ts_df_after, na.action = na.exclude)
+
+#derive before trends for one point within area affected by rewetting
+     #ex_ts_before = terra::extract(filterd_before, xy_sf[2,], na.rm=TRUE)
+      ex_ts_before = terra::extract(filterd_before, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df=as.data.frame(cbind(t(ex_ts_before),rownames(t(ex_ts_before))))
+     cell_ts_df=cell_ts_df[-1,]
+    colnames(cell_ts_df)=c('CWB', 'Year')
+    cell_ts_df[,1]=as.numeric(cell_ts_df[,1])
+    cell_ts_df[,2]=as.numeric(cell_ts_df[,2])
+    sens_USGS_sig_mon_before=senSlope(CWB ~ Year, data=cell_ts_df, na.action = na.exclude)
+
+#restructure dataframe, add before-after category
+cell_ts_df_b_cat=cbind(cell_ts_df, rep('before', nrow(cell_ts_df)), rep(month.name[m], nrow(cell_ts_df)))
+#colnames(cell_ts_df_b_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_b_cat)=c('CWB', 'Year','category', 'month')
+
+cell_ts_df_a_cat=cbind(cell_ts_df_after, rep('after',nrow(cell_ts_df_after)), rep(month.name[m], nrow(cell_ts_df_after)))
+#colnames(cell_ts_df_a_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_a_cat)=c('CWB', 'Year','category', 'month')
+
+
+cell_ts_df_ab_cat=rbind(cell_ts_df_b_cat,cell_ts_df_a_cat)
+cell_ts_df_ab_cat_df=as.data.frame(cell_ts_df_ab_cat)
+cell_ts_df_ab_cat_df[,3]=as.factor(cell_ts_df_ab_cat_df[,3])
+cell_ts_df_ab_cat_df[,4]=as.factor(cell_ts_df_ab_cat_df[,4])
+
+
+cell_ts_df_ab_cat_df_nona=cell_ts_df_ab_cat_df[which(complete.cases(cell_ts_df_ab_cat_df)),]
+return(cell_ts_df_ab_cat_df_nona)
+})
+
+all_cwb_ts=do.call(rbind,all_monthly_cwb_ts)
+
+all_monthly_cwb_trends=lapply(seq(5,10), function(m){
+    print(m)
+
+    sta=c(1984)
+    year_action=c(2013)
+    #year_action_a=c(2014)
+    sto=c(2024)
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            #rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/GEEdownload/cwb_', m2d,'.tif'))
+
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = year_action)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-9), c(nchar(names(filterd_before))-6)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-9), c(nchar(names(filterd_after))-6)))
+            
+            
+            
+#use sensSlope_usgs function since we need intercept for plotting trend lines
+#derive after trends for one point within area affected by rewetting
+    #ex_ts_after = terra::extract(filterd_after, xy_sf[2,], na.rm=TRUE)
+    ex_ts_after = terra::extract(filterd_after, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df_after=as.data.frame(cbind(t(ex_ts_after),rownames(t(ex_ts_after))))
+     cell_ts_df_after=cell_ts_df_after[-1,]
+    colnames(cell_ts_df_after)=c('CWB', 'Year')
+    cell_ts_df_after[,1]=as.numeric(cell_ts_df_after[,1])
+    cell_ts_df_after[,2]=as.numeric(cell_ts_df_after[,2])
+      sens_USGS_sig_mon_after=senSlope(CWB ~ Year, data=cell_ts_df_after, na.action = na.exclude)
+    
+#derive before trends for one point within area affected by rewetting
+     #ex_ts_before = terra::extract(filterd_before, xy_sf[2,], na.rm=TRUE)
+      ex_ts_before = terra::extract(filterd_before, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df=as.data.frame(cbind(t(ex_ts_before),rownames(t(ex_ts_before))))
+     cell_ts_df=cell_ts_df[-1,]
+    colnames(cell_ts_df)=c('CWB', 'Year')
+    cell_ts_df[,1]=as.numeric(cell_ts_df[,1])
+    cell_ts_df[,2]=as.numeric(cell_ts_df[,2])
+    sens_USGS_sig_mon_before=senSlope(CWB ~ Year, data=cell_ts_df, na.action = na.exclude)
+
+    coeff_bind=rbind(c(sens_USGS_sig_mon_after$coefficients, 'after'),c(sens_USGS_sig_mon_before$coefficients, 'before'))
+    trend_df=as.data.frame(cbind(coeff_bind, rep(month.name[m], 2)))
+
+    colnames(trend_df)=c('Intercept', 'Sslope', 'category', 'month')
+    trend_df[,1]=as.numeric(trend_df[,1])
+    trend_df[,2]=as.numeric(trend_df[,2])
+    trend_df[,3]=as.factor(trend_df[,3])
+    trend_df[,4]=as.factor(trend_df[,4])
+
+    return(trend_df)
+})
+
+all_cwb_trends =do.call(rbind, all_monthly_cwb_trends)
+
+#multiline plot
+#filter before/after 
+all_cwb_ts_before=all_cwb_ts %>% filter(category == 'before')
+all_cwb_trends_before=all_cwb_trends %>% filter(category == 'before')
+
+all_cwb_ts_after=all_cwb_ts %>% filter(category == 'after')
+all_cwb_trends_after=all_cwb_trends %>% filter(category == 'after')
+ggplot()+
+  geom_vline(xintercept=2013, color='#26508e')+
+  #geom_function(fun = ~ sens_USGS_sig_mon_after$coefficients[2]*.x+sens_USGS_sig_mon_after$coefficients[1], aes(color='after'), linewidth=1)+
+  geom_line(data=all_cwb_ts_before, aes(x=Year, y=CWB, color = month), linewidth = 1, linetype='dashed', , alpha=0.7)+ # 
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[1]*.x+all_cwb_trends_before$Intercept[1], color=col_vec_cwb[1], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[2]*.x+all_cwb_trends_before$Intercept[2], color=col_vec_cwb[2], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[3]*.x+all_cwb_trends_before$Intercept[3], color=col_vec_cwb[3], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[4]*.x+all_cwb_trends_before$Intercept[4], color=col_vec_cwb[4], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[5]*.x+all_cwb_trends_before$Intercept[5], color=col_vec_cwb[5], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[6]*.x+all_cwb_trends_before$Intercept[6], color=col_vec_cwb[6], linewidth=1, xlim=c(1984,2013))+
+    geom_line(data=all_cwb_ts_after, aes(x=Year, y=CWB, color = month), linewidth = 1, linetype='dashed', , alpha=0.7)+ # 
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[1]*.x+all_cwb_trends_after$Intercept[1], color=col_vec_cwb[1], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[2]*.x+all_cwb_trends_after$Intercept[2], color=col_vec_cwb[2], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[3]*.x+all_cwb_trends_after$Intercept[3], color=col_vec_cwb[3], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[4]*.x+all_cwb_trends_after$Intercept[4], color=col_vec_cwb[4], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[5]*.x+all_cwb_trends_after$Intercept[5], color=col_vec_cwb[5], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[6]*.x+all_cwb_trends_after$Intercept[6], color=col_vec_cwb[6], linewidth=1, xlim=c(2013,2024))+
+
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="right", axis.text=element_text(size=20),
+        axis.title=element_text(size=22,face="bold"), 
+        #axis.title=element_blank(),
+        legend.text = element_text(size = 20), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-0.05,0.25)+ #ylim(-0.6,0.6)+
+  xlim(1984, 2024)+
+  scale_x_continuous(limits=c(1984, 2024), breaks=c(1990, 2000, 2010, 2020))+
+  scale_colour_manual("",values=col_vec_cwb)+
+  #annotate(geom="text", x=2013, y=0.39, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  #annotate(geom="text", x=2013, y=1, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0.0, color='#323233')+
+  geom_point(data=all_cwb_ts_before, aes(x=Year, y=CWB, color = month), size = 1.5)+
+  geom_point(data=all_cwb_ts_after, aes(x=Year, y=CWB, color = month), size = 1.5) 
+  #ggtitle(month.name[as.numeric(as.character(month_i))])
+
+ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/plots/cwb_trends_before_rewettedArea_colours.svg'),
+#ggsave(file = paste0('//home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/trendlines_before_after_',month.abb[m],'.svg'),
+   width = 10, # The width of the plot in inches
+   height = 5)  
+```
