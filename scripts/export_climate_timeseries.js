@@ -1,36 +1,36 @@
 /***************************************************************
- * Export der monatlichen klimatischen Wasserbilanz (CWB = P - ET)
- * aus ERA5-Land (monatliche Aggregate) für ein Untersuchungsgebiet.
+ * Export of the monthly climatic water balance (CWB = P - ET)
+ * from ERA5-Land (monthly aggregates) for a study area.
  *
- * Ergebnis: 12 Exporte (ein Bild pro Monat), jeweils mit einem
- *           Band pro Jahr, z. B. 'CWB_1984', 'CWB_1985', ...
- * Einheit:  m
+ * Output: 12 exports (one image per month), each with one
+ *         band per year, e.g. 'CWB_1984', 'CWB_1985', ...
+ * Unit:   m
  ***************************************************************/
 
 // ======================= USER INPUT ======================= //
 
-// Untersuchungsgebiet: gezeichnete Geometrie (Import 'nsm_square')
+// Study area: drawn geometry (import 'nsm_square')
 var aoi = nsm_square;
 
-// Alternativ: Polygon aus einem Asset über das Attribut 'ID' wählen
-// var aoi = ee.FeatureCollection('projects/<dein-projekt>/assets/<peat_shapes>')
+// Alternative: select a polygon from an asset via its 'ID' attribute
+// var aoi = ee.FeatureCollection('projects/<your-project>/assets/<peat_shapes>')
 //   .filter(ee.Filter.eq('ID', 'EU_1623481'))
 //   .geometry();
 
 var CONFIG = {
-  name:      'nsm_square',  // Präfix für Dateinamen
-  folder:    'climate_ts',  // Ordner in Google Drive
+  name:      'nsm_square',  // Prefix for file names
+  folder:    'climate_ts',  // Folder in Google Drive
   startYear: 1984,
   endYear:   2024,
-  scale:     30             // Export-Auflösung in m (siehe Hinweis unten)
+  scale:     30             // Export resolution in m (native ERA5-Land: ~11 km)
 };
 
-// ===================== DATENAUFBEREITUNG ===================== //
+// ===================== DATA PREPARATION ===================== //
 
 /**
- * Berechnet die klimatische Wasserbilanz für ein ERA5-Land-Bild.
- * Hinweis: In ERA5 ist die Verdunstung negativ (ECMWF-Konvention),
- * daher gilt CWB = P + E.
+ * Computes the climatic water balance for an ERA5-Land image.
+ * Note: In ERA5, evaporation is negative (ECMWF sign convention),
+ * therefore CWB = P + E.
  */
 function computeCWB(img) {
   var cwb = img.select('total_precipitation_sum')
@@ -45,7 +45,7 @@ var cwbCollection = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
   .map(computeCWB);
 
 /**
- * Erstellt für einen Monat ein Multiband-Bild mit einem Band pro Jahr.
+ * Creates a multiband image for a given month with one band per year.
  */
 function monthlyStack(month) {
   var coll = cwbCollection
@@ -64,15 +64,16 @@ function monthlyStack(month) {
 
 // ========================== EXPORT ========================== //
 
-print('Untersuchungsgebiet', aoi);
-print('Anzahl CWB-Bilder gesamt', cwbCollection.size());
+print('Study area', aoi);
+print('Total number of CWB images', cwbCollection.size());
 
+// Client-side loop: only creates the 12 export tasks (no computation)
 for (var month = 1; month <= 12; month++) {
   var monthStr = ('0' + month).slice(-2);
   var fileName = CONFIG.name + '_CWB_' + monthStr;
   var image    = monthlyStack(month);
 
-  print('Monat ' + monthStr, image.bandNames());
+  print('Month ' + monthStr, image.bandNames());
 
   Export.image.toDrive({
     image:          image,
@@ -84,4 +85,4 @@ for (var month = 1; month <= 12; month++) {
     maxPixels:      1e9
   });
 }
-// -> Anschließend im Tab "Tasks" (oben rechts) jeden Export starten.
+// -> Then start each export in the "Tasks" tab (upper right corner).
