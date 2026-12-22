@@ -1,0 +1,185 @@
+```{r}
+
+###------------------------------------------------------------------------###
+#plot Climatic Water Balance for all month
+###------------------------------------------------------------------------###
+xy_sf=st_read('/home/laurag/Arbeit/wwu/field_preparation/neustaedterMoor/selection_vegcov_nsm.gpkg')
+
+
+#pal_cwb <- colorRampPalette(c('#927e23','#927e23','#927e23',"#ddcf0a","#ddcf0a", "#ddcf0a", '#e2e06a', '#a5d154', "#0ab318", "#0ab318","#045f18",'#045f18','#045f18','#045f18'))
+#col_vec_cwb=c('#e6bb1f', '#9cb26b','#5a6a37', '#f77931', '#9e3d04', '#333737')
+col_vec_cwb=c('#e6bb1f', '#78a57b','#07635b', '#25b7db', '#04549e', '#333737')
+m=5
+all_monthly_cwb_ts=lapply(seq(5,10), function(m){
+    print(m)
+
+    sta=c(1984)
+    year_action=c(2013)
+    #year_action_a=c(2014)
+    sto=c(2024)
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            #rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/GEEdownload/cwb_', m2d,'.tif'))
+
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = year_action)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-9), c(nchar(names(filterd_before))-6)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-9), c(nchar(names(filterd_after))-6)))
+            
+            
+            
+#use sensSlope_usgs function since we need intercept for plotting trend lines
+#derive after trends for one point within area affected by rewetting
+    #ex_ts_after = terra::extract(filterd_after, xy_sf[2,], na.rm=TRUE)
+    ex_ts_after = terra::extract(filterd_after, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df_after=as.data.frame(cbind(t(ex_ts_after),rownames(t(ex_ts_after))))
+     cell_ts_df_after=cell_ts_df_after[-1,]
+    colnames(cell_ts_df_after)=c('CWB', 'Year')
+    cell_ts_df_after[,1]=as.numeric(cell_ts_df_after[,1])
+    cell_ts_df_after[,2]=as.numeric(cell_ts_df_after[,2])
+      sens_USGS_sig_mon_after=senSlope(CWB ~ Year, data=cell_ts_df_after, na.action = na.exclude)
+
+#derive before trends for one point within area affected by rewetting
+     #ex_ts_before = terra::extract(filterd_before, xy_sf[2,], na.rm=TRUE)
+      ex_ts_before = terra::extract(filterd_before, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df=as.data.frame(cbind(t(ex_ts_before),rownames(t(ex_ts_before))))
+     cell_ts_df=cell_ts_df[-1,]
+    colnames(cell_ts_df)=c('CWB', 'Year')
+    cell_ts_df[,1]=as.numeric(cell_ts_df[,1])
+    cell_ts_df[,2]=as.numeric(cell_ts_df[,2])
+    sens_USGS_sig_mon_before=senSlope(CWB ~ Year, data=cell_ts_df, na.action = na.exclude)
+
+#restructure dataframe, add before-after category
+cell_ts_df_b_cat=cbind(cell_ts_df, rep('before', nrow(cell_ts_df)), rep(month.name[m], nrow(cell_ts_df)))
+#colnames(cell_ts_df_b_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_b_cat)=c('CWB', 'Year','category', 'month')
+
+cell_ts_df_a_cat=cbind(cell_ts_df_after, rep('after',nrow(cell_ts_df_after)), rep(month.name[m], nrow(cell_ts_df_after)))
+#colnames(cell_ts_df_a_cat)=c('NDWI', 'Year','category')
+colnames(cell_ts_df_a_cat)=c('CWB', 'Year','category', 'month')
+
+
+cell_ts_df_ab_cat=rbind(cell_ts_df_b_cat,cell_ts_df_a_cat)
+cell_ts_df_ab_cat_df=as.data.frame(cell_ts_df_ab_cat)
+cell_ts_df_ab_cat_df[,3]=as.factor(cell_ts_df_ab_cat_df[,3])
+cell_ts_df_ab_cat_df[,4]=as.factor(cell_ts_df_ab_cat_df[,4])
+
+
+cell_ts_df_ab_cat_df_nona=cell_ts_df_ab_cat_df[which(complete.cases(cell_ts_df_ab_cat_df)),]
+return(cell_ts_df_ab_cat_df_nona)
+})
+
+all_cwb_ts=do.call(rbind,all_monthly_cwb_ts)
+
+#convert m to mm
+all_cwb_ts$CWB=all_cwb_ts$CWB*1000
+
+all_monthly_cwb_trends=lapply(seq(5,10), function(m){
+    print(m)
+
+    sta=c(1984)
+    year_action=c(2013)
+    #year_action_a=c(2014)
+    sto=c(2024)
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            #rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/GEEdownload/cwb_', m2d,'.tif'))
+
+                filterd_before= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = year_action)))]]
+                names(filterd_before)=c(substr(names(filterd_before), c(nchar(names(filterd_before))-9), c(nchar(names(filterd_before))-6)))
+                filterd_after= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = year_action, to = sto)))]]
+                names(filterd_after)=c(substr(names(filterd_after), c(nchar(names(filterd_after))-9), c(nchar(names(filterd_after))-6)))
+            
+            
+            
+#use sensSlope_usgs function since we need intercept for plotting trend lines
+#derive after trends for one point within area affected by rewetting
+    #ex_ts_after = terra::extract(filterd_after, xy_sf[2,], na.rm=TRUE)
+    ex_ts_after = terra::extract(filterd_after, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df_after=as.data.frame(cbind(t(ex_ts_after),rownames(t(ex_ts_after))))
+     cell_ts_df_after=cell_ts_df_after[-1,]
+    colnames(cell_ts_df_after)=c('CWB', 'Year')
+    cell_ts_df_after[,1]=as.numeric(cell_ts_df_after[,1])
+    cell_ts_df_after[,2]=as.numeric(cell_ts_df_after[,2])
+      sens_USGS_sig_mon_after=senSlope(CWB ~ Year, data=cell_ts_df_after, na.action = na.exclude)
+    
+#derive before trends for one point within area affected by rewetting
+     #ex_ts_before = terra::extract(filterd_before, xy_sf[2,], na.rm=TRUE)
+      ex_ts_before = terra::extract(filterd_before, xy_sf[1,], na.rm=TRUE)
+
+     cell_ts_df=as.data.frame(cbind(t(ex_ts_before),rownames(t(ex_ts_before))))
+     cell_ts_df=cell_ts_df[-1,]
+    colnames(cell_ts_df)=c('CWB', 'Year')
+    cell_ts_df[,1]=as.numeric(cell_ts_df[,1])
+    cell_ts_df[,2]=as.numeric(cell_ts_df[,2])
+    sens_USGS_sig_mon_before=senSlope(CWB ~ Year, data=cell_ts_df, na.action = na.exclude)
+
+    coeff_bind=rbind(c(sens_USGS_sig_mon_after$coefficients, 'after'),c(sens_USGS_sig_mon_before$coefficients, 'before'))
+    trend_df=as.data.frame(cbind(coeff_bind, rep(month.name[m], 2)))
+
+    colnames(trend_df)=c('Intercept', 'Sslope', 'category', 'month')
+    trend_df[,1]=as.numeric(trend_df[,1])
+    trend_df[,2]=as.numeric(trend_df[,2])
+    trend_df[,3]=as.factor(trend_df[,3])
+    trend_df[,4]=as.factor(trend_df[,4])
+
+    return(trend_df)
+})
+
+all_cwb_trends =do.call(rbind, all_monthly_cwb_trends)
+
+
+#multiline plo
+#filter before/after 
+all_cwb_ts_before=all_cwb_ts %>% filter(category == 'before')
+all_cwb_trends_before=all_cwb_trends %>% filter(category == 'before')
+
+all_cwb_ts_after=all_cwb_ts %>% filter(category == 'after')
+all_cwb_trends_after=all_cwb_trends %>% filter(category == 'after')
+ggplot()+
+  geom_vline(xintercept=2013, color='#26508e')+
+  #geom_function(fun = ~ sens_USGS_sig_mon_after$coefficients[2]*.x+sens_USGS_sig_mon_after$coefficients[1], aes(color='after'), linewidth=1)+
+  geom_line(data=all_cwb_ts_before, aes(x=Year, y=CWB, color = month), linewidth = 1, linetype='dashed', , alpha=0.7)+ # 
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[1]*.x+all_cwb_trends_before$Intercept[1], color=col_vec_cwb[1], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[2]*.x+all_cwb_trends_before$Intercept[2], color=col_vec_cwb[2], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[3]*.x+all_cwb_trends_before$Intercept[3], color=col_vec_cwb[3], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[4]*.x+all_cwb_trends_before$Intercept[4], color=col_vec_cwb[4], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[5]*.x+all_cwb_trends_before$Intercept[5], color=col_vec_cwb[5], linewidth=1, xlim=c(1984,2013))+
+    geom_function(fun = ~ all_cwb_trends_before$Sslope[6]*.x+all_cwb_trends_before$Intercept[6], color=col_vec_cwb[6], linewidth=1, xlim=c(1984,2013))+
+    geom_line(data=all_cwb_ts_after, aes(x=Year, y=CWB, color = month), linewidth = 1, linetype='dashed', , alpha=0.7)+ # 
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[1]*.x+all_cwb_trends_after$Intercept[1], color=col_vec_cwb[1], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[2]*.x+all_cwb_trends_after$Intercept[2], color=col_vec_cwb[2], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[3]*.x+all_cwb_trends_after$Intercept[3], color=col_vec_cwb[3], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[4]*.x+all_cwb_trends_after$Intercept[4], color=col_vec_cwb[4], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[5]*.x+all_cwb_trends_after$Intercept[5], color=col_vec_cwb[5], linewidth=1, xlim=c(2013,2024))+
+    geom_function(fun = ~ all_cwb_trends_after$Sslope[6]*.x+all_cwb_trends_after$Intercept[6], color=col_vec_cwb[6], linewidth=1, xlim=c(2013,2024))+
+
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="right", axis.text=element_text(size=20),
+        axis.title=element_text(size=22,face="bold"), 
+        #axis.title=element_blank(),
+        legend.text = element_text(size = 20), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-0.1,0.15)+ #ylim(-0.6,0.6)+
+  xlim(1984, 2024)+
+  scale_x_continuous(limits=c(1984, 2024), breaks=c(1990, 2000, 2010, 2020))+
+  scale_colour_manual("",values=col_vec_cwb)+
+  #annotate(geom="text", x=2013, y=0.39, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  #annotate(geom="text", x=2013, y=1, label=paste0('Rewetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0.0, color='#323233')+
+  geom_point(data=all_cwb_ts_before, aes(x=Year, y=CWB, color = month), size = 1.5)+
+  geom_point(data=all_cwb_ts_after, aes(x=Year, y=CWB, color = month), size = 1.5) 
+  #ggtitle(month.name[as.numeric(as.character(month_i))])
+
+ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_CWB/plots/cwb_trends_before_rewettedArea_colours_v3.svg'),
+#ggsave(file = paste0('//home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/trendlines_before_after_',month.abb[m],'.svg'),
+   width = 10, # The width of the plot in inches
+   height = 5)  
+```

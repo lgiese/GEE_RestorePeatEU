@@ -1,0 +1,142 @@
+```{r}
+
+###---------------------------count--------------------------------------###
+
+file_path='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/'
+file_name='nsm_square_solved'
+
+m=5
+sta=1984
+sto=2013
+#create count >9 raster mask
+count_ts_ndwi=lapply(seq(5,10), function(m){
+    #wtd_slopes_count9_month_sel= wtd_slopes_all_df_count9 %>% filter(month == m)
+    print(m)
+
+     m2d=sprintf("%02d", m)
+     rast_ts=rast(paste0(file_path, file_name, '_', m2d, '.tif'))
+      if(m==10){
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-9), c(nchar(names(filterd_years_rast))-6)))
+            }else{
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-8), c(nchar(names(filterd_years_rast))-5)))
+            }
+     count_na=app(filterd_years_rast, function(r) sum(!is.na(r)))
+  #count10=app(count_na, function(r) r<2)
+  #count10=app(count_na, function(r) r<20)
+   return(count_na)
+
+  #
+})
+
+count_ts_ndwi_r=rast(count_ts_ndwi)
+hist(count_ts_ndwi_r[[1]])
+ggplot() +
+  geom_spatraster(data=count_na)+
+  geom_sf(data=peat_shape_proj, color='#0a0a0a', linewidth=1, fill=NA)
+peat_rast_count_masked=forestwatermasking_fun(count_ts_ndwi_r, forest_mask, water_mask)
+
+#read peatland polygon (corine)
+path_in = '/home/laurag/Arbeit/wwu/data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/'
+all_peats=sf::st_read(paste0(path_in,'all_peatlands_small_size.shp'))
+id='EU_1709986'
+ns_peat=all_peats %>% filter(ID==id)
+
+peat_shape_proj=st_transform(ns_peat, crs(count_ts_ndwi_r))
+
+col_vec_count=c('#8c8a8a', hcl.colors(4,'Purples 2'))
+col_vec_count=c(col_vec_count[1],col_vec_count[4],col_vec_count[3],col_vec_count[2])
+    
+    #peat_shape=all_peats[which(all_peats$ID == id),]
+    #peat_shape_proj=st_transform(peat_shape, crs(peatr_sens_trans))
+    
+
+#    peat_rast_count_masked=forestwatermasking_fun(count_ts_ndwi_r, forest_mask, water_mask)
+
+    peatr_count_trans=project(peat_rast_count_masked, crs(peat_shape_proj))
+    
+
+    
+    rstack_count_cropped=crop(peatr_count_trans, peat_shape_proj, snap = 'near', touches = T, mask=T) 
+    names(rstack_count_cropped)=month.name[5:10]
+
+        print(sta)
+
+         p=ggplot() +  
+                geom_spatraster(data=rstack_count_cropped) +
+                #scale_fill_stepsn(colours = pal(7), limits= c(-0.006,0.006), breaks =c(-0.006,-0.003,-0.001,0,0.001,0.003,0.006), na.value='#00000000') + 
+                #scale_fill_binned(palette = c('#525151','#979292'), limits= c(0,1), breaks =c(0,0.5,1), na.value='#00000000') + 
+               scale_fill_binned(palette = col_vec_count, limits= c(0,25), breaks =c(10,15,20,25),na.value='#00000000') + 
+
+                coord_sf(xlim = c(ext(rstack_count_cropped)$xmin-1000, ext(rstack_count_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#0a0a0a', linewidth=1, fill=NA) +  
+
+                #geom_sf(data=wtd_coords_sf_monthcount_sel[1,], colour = 'black', size=2.5, na.value='#00000000')+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                facet_wrap(~lyr, nrow=1)+
+                #scale_fill_fermenter_custom(c('#f1904e','#0404f1'), n.breaks = 3,na.value='#00000000', limits= c(-1,1))+ #scale_colour_steps2(colours = pal(7), limits= c(-5,5), breaks =c(-5,-2.5,-1,0,1,2.5,5),na.value='#00000000')+
+                #ggtitle(month.name[m])+
+                blankTheme +
+                theme(legend.postition = element_blank())
+
+
+?hcl.colors()
+```
+```{r}
+###--------------------------p-value
+slopes_short_term_trends=lapply(c(5,9,10), function(m){
+    #wtd_slopes_count9_month_sel= wtd_slopes_all_df_count9 %>% filter(month == m)
+    print(m)
+
+    trend_rast_start=lapply(start_options, function(sta){
+        #print(sta)
+        trend_rast_stop=lapply(stop_options, function(sto){
+            #print(sto)
+            m2d=sprintf("%02d", m)
+            rast_ts=rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/nsm_square_solved_', m2d, '.tif'))
+            if(m==10){
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-9), c(nchar(names(rast_ts))-6)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-9), c(nchar(names(filterd_years_rast))-6)))
+            }else{
+                filterd_years_rast= rast_ts[[which(substr(names(rast_ts), c(nchar(names(rast_ts))-8), c(nchar(names(rast_ts))-5)) %in% as.character(seq(from = sta, to = sto)))]]
+                names(filterd_years_rast)=c(substr(names(filterd_years_rast), c(nchar(names(filterd_years_rast))-8), c(nchar(names(filterd_years_rast))-5)))
+            }
+            
+
+            my_mannKen <- function(x){
+                mk_list= mannKen(x)
+                return(mk_list$p.value[1])
+            }
+            x_sens=app(filterd_years_rast, my_mannKen)
+
+
+            terra::writeRaster(x_sens, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/nms_square2024_ttrends_wqlmk_pval_', m2d, '_', sta, '_', sto,'.tif'))
+            return(x_sens)
+        })
+        sens_stop=rast(trend_rast_stop)
+        return(sens_stop)
+    })
+    sens_stosta=rast(trend_rast_start)
+    return(sens_stosta)
+})
+
+names(filterd_years_rast)
+names(rast_ts)
+
+#calculate significance
+#r_CIlow=rast('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/squared2024/nms_square2024_trends_CIlow_08_2014_2024.tif')
+#r_CIup=rast('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/squared2024/nms_square2024_trends_CIup_08_2014_2024.tif')
+
+r_cl=c(r_CIlow,r_CIup)
+r_CIlow[][]
+ce=
+#significance_cells=sapply(seq(1,ncell(r_CIlow)), function(ce){
+#    isTRUE((r_CIlow[][ce]*100) < 1 && (r_CIup[][ce]*100) > 1)
+#})
+app(r_cl, function(ce){isTRUE((r_cl[,,1][ce]*100) < 1 && (r_cl[,,2][ce]*100) > 1)})
+which(isTRUE(significance_cells))
+summary(significance_cells)
+```

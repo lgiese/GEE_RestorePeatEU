@@ -1,0 +1,612 @@
+# Comparision of NDWI anomalies within and outside of the rewetted area in the Neustaedter Moor
+
+```{r}
+###----------------------------------------------------------------------------###
+#2. Determination of the area affected by the measure 
+###----------------------------------------------------------------------------###
+#input: trends after rewetting measure
+
+library('supercells')
+
+
+peat_shape_proj=st_transform(peat_shape, crs=CRS('epsg:4326'))
+
+#center coordinate of levee
+levee_point=st_point(x=c(8.66297,52.58196))
+levee_geom=st_geometry(levee_point, crs=crs(peat_shape_proj))
+levee_sf=st_as_sf(levee_geom, crs=crs(peat_shape_proj))
+#create buffer around levee
+levee_buff=st_buffer(levee_sf, dist= 300)
+levee_buff_sf=st_as_sf(levee_buff,crs=crs(r_anom_scaled))
+
+#ns_peat_trans=st_transform(ns_peat, crs=crs(r_anom_scaled))
+l=4
+
+#path settings, tif selection
+path_tifs='/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/trends_wtd_timespan/'
+
+
+tif_list=list.files(path_tifs, pattern = '.2013.')
+#tif_list=tif_list[1:6]
+tl=1
+
+plot_tif_list=lapply(seq(c(length(tif_list))), function(tl){
+  tif_name=tif_list[[tl]]
+    m2d=substr(tif_name, start=c(nchar(tif_name)-15), stop=c(nchar(tif_name)-14))
+    m=as.numeric(m2d)
+#    wtd_coords_sf_monthcount_sel= wtd_coords_sf_num %>% filter(count >9) %>% filter(month == m)
+    sta=substr(tif_name, start=c(nchar(tif_name)-12), stop=c(nchar(tif_name)-9))
+    sto=substr(tif_name, start=c(nchar(tif_name)-7), stop=c(nchar(tif_name)-4))
+    #raster 
+    rast_sens = rast(paste0(path_tifs, tif_name))
+#     rast_sens = rast(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDVI/R_output_data/trendsR/', substr(tif_name,start=1, stop=c(nchar(tif_name)-16)) ,m2d, '_', sta, '_', sto,'.tif'))
+
+    peat_rast_summer_mean_masked=forestwatermasking_fun(rast_sens, forest_mask, water_mask)
+
+    peatr_sens_trans=project(peat_rast_summer_mean_masked, crs(rast_sens))
+    
+    rast_sens_cropped=crop(peatr_sens_trans, peat_shape_proj, snap = 'near', touches = T, mask=T)    #stop_options=unique(wtd_coords_sf_monthcount_sel$stop)
+    names(rast_sens_cropped)=month.name[m]
+
+
+  r_sens_scaled=rast_sens_cropped*100
+#may: k=200, sep: k = 100, k(trends) = 33
+  r_sens_slic1 = supercells(r_sens_scaled, k = 55, compactness = 1, iter =15)
+#summary(r_anom_scaled)
+#plot(r_anom)
+  r_sens_slic1_sfc=st_geometry(r_sens_slic1)
+  r_sens_slic1_sf=st_as_sf(r_sens_slic1_sfc)
+#plot(r_sens_slic1_sf, add = TRUE)
+#summary()
+
+  #extract mean trend raster values per supercell
+  extracted_cellwise=terra::extract(rast_sens, r_sens_slic1_sf, fun=mean, xy=TRUE)
+  extracted_cellwise_sf=cbind(r_sens_slic1_sf,extracted_cellwise)
+
+  #plot(rast_pval_cropped)
+#ggplot()+
+#  geom_sf(data=extracted_cellwise_sf, aes(fill=lyr.1))+
+#  scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') #+ 
+#  plot(extracted_cellwise_sf[which(extracted_cellwise_sf$lyr.1==max(extracted_cellwise_sf$lyr.1)),])
+
+  #find super cell close to levee with maximum wetting trend
+  extracted_cellwise_sf_within_buff=extracted_cellwise_sf %>% filter(st_intersects(extracted_cellwise_sf,levee_buff_sf, sparse=FALSE)==TRUE)
+  rewetted_area=extracted_cellwise_sf_within_buff[which(extracted_cellwise_sf_within_buff$lyr.1==max(extracted_cellwise_sf_within_buff$lyr.1)),]
+  #summary(extracted_cellwise_sf_within_buff$lyr.1)
+
+#save rewetted area may
+  #st_write(rewetted_area, paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][tl],'.gpkg')) 
+
+  if(m==5){
+         p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+#               
+                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                facet_wrap(~lyr)+
+                #scale_fill_fermenter_custom(c('#f1904e','#0404f1'), n.breaks = 3,na.value='#00000000', limits= c(-1,1))+ #scale_colour_steps2(colours = pal(7), limits= c(-5,5), breaks =c(-5,-2.5,-1,0,1,2.5,5),na.value='#00000000')+
+                #ggtitle(month.name[m])+
+                scale_x_continuous(breaks = seq(-30, 30, by = 0.033))+
+                blankTheme +
+                theme(axis.text.y=element_blank())
+                #theme(axis.text=element_blank(), legend.position = 'none', panel.background = element_rect(fill = "white"))  
+        }else{
+            p=ggplot() +  
+                geom_spatraster(data=rast_sens_cropped) +
+                
+                scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.02,0.02), breaks =c(-0.02,-0.01,-0.005,0,0.005,0.01,0.02), na.value='#00000000') + 
+                #scale_fill_stepsn(colours = plot_pal(7), limits= c(-0.03,0.03), breaks =c(-0.03,-0.01,-0.001,0,0.001,0.01,0.03), na.value='#00000000') + 
+
+                coord_sf(xlim = c(ext(rast_sens_cropped)$xmin-1000, ext(rast_sens_cropped)$xmax+1000), expand = TRUE) +
+                geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+
+                geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+                geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+                #geom_sf(data=levee_buff_sf, colour='pink', fill=NA, linewidth=0.8)+
+
+#                geom_sf(data=wtd_coords_sf_monthcount_sel, aes(colour=sSlope), size=1.5, na.value='#00000000')+
+                #facet_grid(~lyr, nrow=1) +
+#                scale_colour_stepsn(colours = pal2(7), limits= c(-3,3), breaks =c(-3,-2,-1,0,1,2,3), na.value='#00000000') + 
+                scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+                facet_wrap(~lyr)+
+                blankTheme +
+                theme(axis.ticks.y=element_blank())+
+                theme(axis.text.y=element_blank())
+
+        }
+            
+     #    })
+    #})
+    return(p)
+
+})
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+```
+## Calculate z-score anomalies  
+
+```{r}
+###------------------------------------------------------------------------------------------###
+###                            calculate z-score anomalies                                   ###
+###------------------------------------------------------------------------------------------###
+#graphical theme definition
+myTheme <- theme(legend.text = element_text(size = 10), #, angle=20
+                                  legend.title = element_text(size = 12), 
+                                  strip.text = element_text(size = 12),
+                                  #legend.key.size = unit(2, 'cm'),
+                                  #legend.position = 'bottom',
+                                  axis.text=element_text(size=12),
+                                  axis.title = element_blank(),
+                                  panel.grid.major = element_blank(), 
+                                  panel.background = element_rect(fill = "#cccccc"))
+
+#1.2 working directory setzen
+#set a working directory where your R workspace is saved to when you close R Studio
+#setwd("C:/Users/marvi/OneDrive/Dokumente/WWU/Studienprojekt/R") #when using file pathes always use '/' not '\'
+#in this folder you can have subfolders for 'scripts' or 'input' or 'output' data or 'plots'
+
+
+
+#1.3 Pfad zu den tifs erstellen
+#save the path to the directory in which all NeustaedterMoor NDMI .tifs are stored on your computer
+# as a variable called i.e. 'path_NM'
+path_Neust._Moor = "/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/"
+
+wtd_coords_sf_monthcount_sel=ve_coords
+
+
+#1.4 Liste der tifs (also der Monate) erstellen
+#create a R list with all .tif names stored in one directory
+tif_names_list = list.files(path_Neust._Moor, pattern ="*.tif")
+filename_i=tif_names_list[[9]]
+mon=5
+l=27          
+          
+                    #2 Liste der Mittelwerte der tifs(einzelnen Monate) bis zum Ereignis/zur Maßnahme erstellen
+                    #Mittelwert bis zum bestimmten Zeitpunkt
+                    #Zeitpunkt des Ereignisses/der Maßnahme festlegen: 2013, WTD measurements: 2014/2015
+                    year_action = 2013
+                    list_means_per_month_action = lapply(tif_names_list[5:10], function(filename_i) {
+                      path_to_ith_file = paste0(path_Neust._Moor, filename_i)
+                      raster_stack_i=terra::rast(path_to_ith_file)
+
+                      selected_layers = names(raster_stack_i)[which(sapply(strsplit(names(raster_stack_i), "_"), 
+                                                       function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) < year_action)]
+                      selected_raster_stack = raster_stack_i[[selected_layers]]
+                      mean_selected = mean(selected_raster_stack, na.rm = TRUE) 
+                      names(mean_selected)= paste0('before_mean_action_', substr(filename_i,start=c(nchar(filename_i)-5), stop=c(nchar(filename_i)-4)))
+                      return(mean_selected)
+                    })
+
+                    means_per_month_action_stack = c(list_means_per_month_action) #rast(list_means_per_month_action)
+                    plot(means_per_month_action_stack) 
+                  
+                      
+                    
+                    
+                    #3 Liste der Standardabweichungen der tifs(einzelnen Monate) bis zum Ereignis/zur Maßnahme erstellen
+                    #Standardabweichung bis zum bestimmten Zeitpunkt
+                    #Zeitpunkt des Ereignisses/der Maßnahme festlegen
+                    year_action = 2013
+                    list_stdev_per_month_action = lapply(tif_names_list[5:10], function(filename_i) {
+                      path_to_ith_file = paste0(path_Neust._Moor,  "/", filename_i)
+                      raster_stack_i=terra::rast(path_to_ith_file)
+                      selected_layers = names(raster_stack_i)[which(sapply(strsplit(names(raster_stack_i), "_"), 
+                                                       function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) < year_action)]
+                      selected_raster_stack = raster_stack_i[[selected_layers]]
+                      stdev_selected = stdev(selected_raster_stack, na.rm = TRUE) 
+                      names(stdev_selected)= paste0('before_stdev_action_', filename_i)
+                      return(stdev_selected)
+                    })
+
+                    stdev_per_month_action_stack = c(list_stdev_per_month_action) #rast(list_stdev_per_month_action)
+                    plot(stdev_per_month_action_stack)
+
+                    
+                    #4 Liste der Anomalien der einzelnen Monate (der Jahre) für die gesamte Fläche erstellen (mean & stdev bis Ereignis/Maßnahme)
+                    # Berechnung Anomalien(gesamte Fläche;mean & stdev bis Ereignis/Maßnahme)
+                    mon=3
+                    l=25
+                    anom_ts_all_action=lapply(seq(1,length(tif_names_list[5:10])), function(mon){
+                      tif_list_sommerseason=tif_names_list[5:10]
+
+                      ts_month= terra::rast(paste0(path_Neust._Moor, "/", tif_list_sommerseason[[mon]]))
+                      values(ts_month)[which(values(ts_month)>1)]<-NA
+                      values(ts_month)[which(values(ts_month)< c(-1))]<-NA
+#length(which(is.na(values(ts_month))))
+
+#ggplot()+
+#  geom_spatraster(data=r_comb)+
+#  facet_wrap(~lyr)                     
+                      anom_ts_action=lapply(seq(nlyr(ts_month)), function(l){
+                        lyr=ts_month[[l]]
+                        #fun_anom=function(lyr, means_per_month_action_stack,stdev_per_month_action_stack, mon){
+                              anom_year_action=(lyr-means_per_month_action_stack[[mon]])/stdev_per_month_action_stack[[mon]]
+                        #      return(anom_res)
+                        #    }
+                        #anom_year_action=lapp(lyr, means_per_month_action_stack,stdev_per_month_action_stack, mon,fun=fun_anom)
+                        return(anom_year_action)
+                      })
+                      anom_ts_stack_action=rast(anom_ts_action)
+                      return(anom_ts_stack_action)
+                    }) 
+                    c(anom_ts_all_action)
+                    #summary base time_series
+lapply(seq(nlyr(ts_month)), function(n){min(ts_month[[n]], na.rm=T)})
+lapply(ts_month, summary)
+summary(anom_ts_all_action[[5]])
+
+
+
+###median anomalies before/after
+
+#before
+#selected_layers = names(anom_ts_stack_action)[which(sapply(strsplit(names(anom_ts_stack_action), "_"), 
+#                        function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) <= year_action)]
+#anom_before=anom_ts_stack_action[[which(names(anom_ts_stack_action) %in% selected_layers)]]                                                              
+#median_anom_all = terra::app(anom_before, fun = function(x) median(x, na.rm = TRUE))
+
+#load peatland shape (for plotting)
+all_peats=st_read('/home/laurag/Arbeit/wwu/data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/all_peatlands_small_size.shp')
+id='EU_1709986'
+peat_shape=all_peats[which(all_peats$ID == id),]
+peat_shape_proj=st_transform(peat_shape, crs='epsg:4326')
+l=2
+#calculate all median anomalies after restoration
+median_anomaly_rast_list=lapply(seq(length(anom_ts_all_action)),function(l){
+#plot_tif_list=lapply(seq(length(anom_ts_all_action)),function(l){
+
+anom_ts_stack_action=anom_ts_all_action[[l]]
+selected_layers = names(anom_ts_stack_action)[which(sapply(strsplit(names(anom_ts_stack_action), "_"), 
+                        function(x) as.numeric(strsplit(x[2], "-")[[1]][1])) >= year_action)]
+anom_after=anom_ts_stack_action[[which(names(anom_ts_stack_action) %in% selected_layers)]]
+#summary(anom_after)                                                              
+median_anom_all = terra::app(anom_after, fun = function(x) median(x, na.rm = TRUE))
+#summary(median_anom_all)
+
+masked_rast_fw=forestwatermasking_fun(median_anom_all, forest_mask, water_mask)
+
+median_anom_all_proj=project(masked_rast_fw, crs(peat_shape_proj))
+median_total_masked=mask(median_anom_all_proj, peat_shape_proj)
+
+rewetted_area=st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][l],'.gpkg')) 
+if(l==1){
+    p = ggplot() +
+     geom_spatraster(data=median_total_masked) +
+     #facet_wrap(~lyr)+
+     scale_fill_stepsn(colours = pal(7), limits= c(-6,6), breaks =c(-6,-3,-1,0,1,3,6),na.value='#00000000') + 
+     #geom_sf(data=swind_point, aes(colour =factor(trend_sign)))+
+     #scale_colour_manual(values=c('-1'='darkblue', '0'='#7c7541', '1'='darkred'))+
+     #scale_fill_gradient2(low = "#a36e0f", mid = "white", high = "#0b0b79", midpoint = 0, #space = "rgb",
+     #   na.value = "#cccccc", guide = "colourbar", limits= c(-0.5,0.5), breaks =c(-0.5,-0.25,0,0.25,0.5)) +
+     geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+     geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[2,], shape= 21, fill = '#af082c', size=3, na.value='#00000000')+
+     #coord_sf(xlim = c(ext(median_total_masked)$xmin-1000, ext(median_total_masked)$xmax+1000), ylim = c(ext(median_total_masked)$ymin-50, ext(median_total_masked)$ymax+50), expand = TRUE) +
+     coord_sf(ylim = c(52.56, 52.61))+
+     #scale_x_continuous(breaks = seq(-30, 30, by = 0.025))+
+     labs(fill = "Z-score Anomalies [NDWI]", title = month.name[5:10][l])+
+     scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+     myTheme +
+     theme(panel.background = element_rect(fill = "white"), legend.position = 'bottom',
+            axis.text.y = element_blank())
+}else{
+
+    p = ggplot() +
+     geom_spatraster(data=median_total_masked) +
+     #facet_wrap(~lyr)+
+     scale_fill_stepsn(colours = pal(7), limits= c(-6,6), breaks =c(-6,-3,-1,0,1,3,6),na.value='#00000000') + 
+     #geom_sf(data=swind_point, aes(colour =factor(trend_sign)))+
+     #scale_colour_manual(values=c('-1'='darkblue', '0'='#7c7541', '1'='darkred'))+
+     #scale_fill_gradient2(low = "#a36e0f", mid = "white", high = "#0b0b79", midpoint = 0, #space = "rgb",
+     #   na.value = "#cccccc", guide = "colourbar", limits= c(-0.5,0.5), breaks =c(-0.5,-0.25,0,0.25,0.5)) +
+     geom_sf(data=peat_shape_proj, color='#5f5c5c', linewidth=1, fill=NA, na.value= 'white') +  
+     geom_sf(data=rewetted_area, colour='black', fill=NA, linewidth=0.8)+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[1,], shape= 21, fill = '#f78504', size=3, na.value='#00000000')+
+     geom_sf(data=wtd_coords_sf_monthcount_sel[2,], shape= 21, fill = '#af082c', size=3, na.value='#00000000')+
+     #coord_sf(xlim = c(ext(median_total_masked)$xmin-1000, ext(median_total_masked)$xmax+1000), ylim = c(ext(median_total_masked)$ymin-50, ext(median_total_masked)$ymax+50), expand = TRUE) +
+     coord_sf(ylim = c(52.56, 52.61))+
+     #scale_x_continuous(breaks = seq(-30, 30, by = 0.025))+
+     labs(fill = "Z-score Anomalies [NDWI]", title = month.name[5:10][l])+
+     scale_x_continuous(breaks = seq(-30.5, 30.5, by = 0.033))+
+     myTheme +
+     theme(panel.background = element_rect(fill = "white"), legend.position = 'bottom',
+            axis.text.y = element_blank(), axis.ticks.y =  element_blank())
+
+}
+
+
+#values_rewetted=terra::extract(median_total_masked, rewetted_area)
+#hist(values_rewetted[,2], main = 'Histogram of median anomalies in rewetted area ')
+#values_rewetted %>% filter(lyr.1<0)
+ #ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/spatial_median_anom_',month.abb[5:10][l],'.svg'),
+ #  width = 10, # The width of the plot in inches
+# height = 5)
+
+#return(p)
+return(median_total_masked)
+})
+
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+l=1
+#install.packages('effsize')
+library('effsize')
+plot_tif_list=lapply(seq(length(median_anomaly_rast_list)), function(l){
+#hedges_list=lapply(seq(length(median_anomaly_rast_list)), function(l){
+#5.1 Zuschneiden der Flächen auf Maßnahme
+                    shapefile_path = st_read(paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/detected_area_affected_sensslope_supercell_buff300_',month.abb[5:10][l],'.gpkg')) 
+
+                    #Einlesen des Shapefiles
+                    rewetted_area = vect(shapefile_path)
+
+                    median_total_masked_after = mask(median_anomaly_rast_list[[l]], rewetted_area) # mask(anom_ts_all_action_stack, polygon_data)
+                    #plot(median_total_masked_after)
+                    
+                    #5.2 Zuschneiden außerhalb der Maßnahmenfläche
+                    anom_ts_all_stack_action_after_inverse_crop = mask(median_anomaly_rast_list[[l]], rewetted_area, inverse = TRUE)
+                    #plot(anom_ts_all_stack_action_after_inverse_crop) 
+
+                    #violin plot
+                    med_anom_int_b=cbind(median_total_masked_after[], rep('internal',nrow(median_total_masked_after[])))
+                    med_anom_ext_b=cbind(anom_ts_all_stack_action_after_inverse_crop[], rep('external',nrow(anom_ts_all_stack_action_after_inverse_crop[])))
+                    #colnames(med_anom_int_b)
+                    anom_all=rbind(med_anom_int_b,med_anom_ext_b)
+                    colnames(anom_all)=c('anom', 'area_id')
+                    anom_all_df=as.data.frame(anom_all)
+                    anom_all_df[,2]=as.factor(anom_all_df[,2])
+
+                    anom_all_df_nona=anom_all_df[complete.cases(anom_all_df),]
+                    anom_all_df_nona[,1]=as.numeric(anom_all_df_nona[,1])
+                    #summary(anom_all_df_nona)
+col_vec_np=c("#8b8989","#474646")
+if(l==1){
+p=ggplot(anom_all_df_nona, aes(area_id, anom, fill=area_id)) + geom_violin() +
+  #geom_hline(yintercept=0)+
+  stat_summary(fun.data="mean_sdl", fun.args=list(mult = 1), geom="errorbar", width=0.3, color = 'black') + #errorbar , size=0.5
+  stat_summary(fun.data="mean_sdl", fun.args=list(mult = 1), geom="pointrange", size=0.5, color = 'black') +
+  #scale_fill_manual(values=c('#336600','#99FF00')) +
+  scale_fill_manual(values=col_vec_np) +
+  ylim(-2.5,7.5)+
+  theme_classic() +
+  theme(
+    plot.title = element_text(color = "#050505", size = 20, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(face = "bold.italic", hjust = 0.5),
+    axis.text = element_text(size = 24),
+    legend.title =element_text(size = 22),
+    legend.text =element_text(size = 22),
+    axis.title = element_text(size = 22), 
+    legend.position = 'none',
+    plot.caption = element_text(face = "italic")
+  )+ labs(
+    title = "",
+    #subtitle = "Made by Appsilon",
+    #caption = "Source: MTCars dataset",
+    x = "",
+    y = "Median NDWI anomalies"
+  )
+}else{
+    p=ggplot(anom_all_df_nona, aes(area_id, anom, fill=area_id)) + geom_violin() +
+  #geom_hline(yintercept=0)+
+  stat_summary(fun.data="mean_sdl", fun.args=list(mult = 1), geom="errorbar", width=0.3, color = 'black') + #errorbar , size=0.5
+  stat_summary(fun.data="mean_sdl", fun.args=list(mult = 1), geom="pointrange", size=0.5, color = 'black') +
+  #scale_fill_manual(values=c('#336600','#99FF00')) +
+  scale_fill_manual(values=col_vec_np) +
+  ylim(-2.5,7.5)+
+  theme_classic() +
+  theme(
+    plot.title = element_text(color = "#050505", size = 20, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(face = "bold.italic", hjust = 0.5),
+    axis.text.x = element_text(size = 24),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.line.y = element_blank(),
+    legend.title =element_text(size = 22),
+    legend.text =element_text(size = 22),
+    axis.title.y = element_blank(), 
+    legend.position = 'none',
+    plot.caption = element_text(face = "italic")
+  )+ labs(
+    title = "",
+    #subtitle = "Made by Appsilon",
+    #caption = "Source: MTCars dataset",
+    x = "",
+    y = "Median NDWI anomalies"
+  )
+}
+
+#ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/violin_anom_comparision_supercell_v2_',month.abb[5:10][l],'.svg'),
+#   width = 10, # The width of the plot in inches
+#   height = 5)
+
+#kruskal-wallis nonparametric rank sum
+    df_out_in=as.data.frame(rbind(cbind(as.numeric(median_total_masked_after[]),rep('action', length(median_total_masked_after[]))), cbind(as.numeric(anom_ts_all_stack_action_after_inverse_crop[]),rep('outside', length(anom_ts_all_stack_action_after_inverse_crop[])))))
+    df_out_in[,1]=as.numeric(df_out_in[,1])
+    df_out_in[,2]=as.factor(df_out_in[,2])
+    df_out_in_nona=df_out_in[-which(is.na(df_out_in[,1])),]
+    #levels(df_out_in[,2])
+    colnames(df_out_in_nona) =c('ndwi','category')
+    df_out_in_nona[,1]=as.numeric(df_out_in_nona[,1])
+    #summary(df_out_in_nona)
+    wilcox_out=wilcox.test(anom_all_df_nona$anom~anom_all_df_nona$area_id)
+    print(wilcox_out)
+    hedges_g_out=cohen.d(anom_all_df_nona$anom~anom_all_df_nona$area_id,pooled=T, hedges.correction=TRUE)
+
+    #print(kruskal.test(anom_all_df_nona$anom~anom_all_df_nona$area_id) ) 
+    #return(hedges_g_out[4])
+    return(p)
+})
+hedges_all=do.call(rbind,hedges_list)
+hedges_all_bind=cbind(hedgesg=unlist(hedges_all_df[,1]), month=c(month.name[5:10]))
+hedges_all_df=as.data.frame(hedges_all_bind)
+hedges_all_df[,1]=as.numeric(hedges_all_df[,1])
+
+write.csv(hedges_all_df, '/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/anom_comparision_hedges_g.csv')
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/violin_anom_comparision_supercell_v2_all.svg'),
+   width = 10, # The width of the plot in inches
+   height = 5)
+```
+
+```{r, eval = T, echo = F, warning = F, message = F}
+
+###------------------
+# Extract anomalies at two coordinates (x, y)
+###------------------
+
+#two coordinates: wtd_coords_sf_monthcount_sel
+
+
+plot_tif_list=lapply(seq(6), function(l){
+                    pixel_anomalies_extern = terra::extract(anom_ts_all_action[[l]], wtd_coords_sf_monthcount_sel[1,])
+                    pixel_anomalies_intern = terra::extract(anom_ts_all_action[[l]], wtd_coords_sf_monthcount_sel[2,])
+                    pix_anom_bind=rbind(c(pixel_anomalies_extern, 'ext'),c(pixel_anomalies_intern, 'int'))
+                    
+                    pixel_anomalies=pix_anom_bind
+                    t_pixel_anomalies = t(pixel_anomalies)
+                    df_t_pixel_anomalies = as.data.frame(t_pixel_anomalies)
+                    colnames(df_t_pixel_anomalies)=c(unlist(df_t_pixel_anomalies[nrow(df_t_pixel_anomalies),1]), unlist(df_t_pixel_anomalies[nrow(df_t_pixel_anomalies),2]))
+                    df_t_pixel_anomalies=df_t_pixel_anomalies[-nrow(df_t_pixel_anomalies),]
+                    if(l==6){
+                      df_t_pixel_anomalies_filtered = df_t_pixel_anomalies %>%
+                      #filter(!is.na(V1)) %>%
+                        mutate(date = substr(rownames(.),start=c(nchar(rownames(.))-9),stop=c(nchar(rownames(.))-6)))
+                    }else{
+                      df_t_pixel_anomalies_filtered = df_t_pixel_anomalies %>%
+                      #filter(!is.na(V1)) %>%
+                        mutate(date = substr(rownames(.),start=c(nchar(rownames(.))-8),stop=c(nchar(rownames(.))-5)))
+                    }
+                     #%>%
+                      #rename(value = .[,1])
+                    df_t_pixel_anomalies_filtered=df_t_pixel_anomalies_filtered[-1,]
+
+                    # Zeilenindex entfernen
+                    colnames(df_t_pixel_anomalies_filtered) = c('ext','int','date')
+                    
+                    # Überprüfen der Änderungen
+                    #print(head(df_t_pixel_anomalies_filtered))
+                    
+                    # Spalten vertauschen
+                    #df_t_pixel_anomalies_filtered = df_t_pixel_anomalies_filtered[, c("date", "value")]
+                    
+                    # Überprüfen der Änderungen
+                    #print(head(df_t_pixel_anomalies_filtered))
+                    
+                    # Spalte 'date' neu zuweisen
+                    #df_t_pixel_anomalies_filtered$date = sapply(strsplit(df_t_pixel_anomalies_filtered$date, "_"), function(x) x[2])
+                    #df_t_pixel_anomalies_filtered$date = sapply(strsplit(df_t_pixel_anomalies_filtered$date, "-"), function(x){paste0(x[1], "_", x[2])})
+                    # Monat mit führender Null entfernen
+                    #df_t_pixel_anomalies_filtered$date = str_replace(df_t_pixel_anomalies_filtered$date, "_010", "_10")
+                    #df_t_pixel_anomalies_filtered$date = str_replace(df_t_pixel_anomalies_filtered$date, "_011", "_11")
+                    
+                    
+                    #df_t_pixel_anomalies_filtered_sorted = df_t_pixel_anomalies_filtered %>%
+                    #  arrange(date)
+                    
+                    # Ergebnis ausgeben
+                    #print(head(df_t_pixel_anomalies_filtered_sorted))
+                    
+                    # Umwandlung der "date"-Spalte in ein Datum
+                    df_t_pixel_anomalies_filtered_bind=rbind(cbind(unlist(unname(df_t_pixel_anomalies_filtered$ext)), df_t_pixel_anomalies_filtered$date, rep('ext', nrow(df_t_pixel_anomalies_filtered))),
+                        cbind(unlist(unname(df_t_pixel_anomalies_filtered$int)), df_t_pixel_anomalies_filtered$date, rep('int', nrow(df_t_pixel_anomalies_filtered))))
+                    colnames(df_t_pixel_anomalies_filtered_bind) = c('NDWI_anomalies','date','id')
+                    df_t_pixel_anomalies_filtered_bind_df=as.data.frame(df_t_pixel_anomalies_filtered_bind)
+                    
+                    #rownames(df_t_pixel_anomalies_filtered)=df_t_pixel_anomalies_filtered$date
+                    df_t_pixel_anomalies_filtered_bind_df$date = as.Date(paste(df_t_pixel_anomalies_filtered_bind_df$date, sprintf("%02d", l),"01", sep = "_"), format = "%Y_%m_%d")
+                    df_t_pixel_anomalies_filtered_bind_df$NDWI_anomalies = as.numeric(df_t_pixel_anomalies_filtered_bind_df$NDWI_anomalies)
+                    df_t_pixel_anomalies_filtered_bind_df$id = as.factor(df_t_pixel_anomalies_filtered_bind_df$id)
+
+###------------------
+#line plot anomalies internal vs external
+###------------------
+
+#if(sens_USGS_sig_mon$coefficients[2]>0){
+#  col_vec_np=c("#2d2e30", "darkcyan")
+#}else{
+#  col_vec_np=c("#2d2e30", "#b48306")
+#}
+#col_vec_np=c("#b48306", "darkcyan")
+
+df_t_pixel_anomalies_filtered_bind_df_nona=df_t_pixel_anomalies_filtered_bind_df[complete.cases(df_t_pixel_anomalies_filtered_bind_df),]
+if(l==1){
+p=ggplot()+
+  #geom_function(fun = ~ sens_USGS_sig_mon$coefficients[2]*.x+sens_USGS_sig_mon$coefficients[1], aes(color='Trend'), linewidth=1.5)+
+  geom_line(data=df_t_pixel_anomalies_filtered_bind_df_nona, aes(x=date, y=NDWI_anomalies, color = id), linewidth = 1.5)+ #  
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[1:37,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#af082c", linetype = "dashed", linewidth = 0.7) + #efb752
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[38:74,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#f78504", linetype = "dashed", linewidth = 0.7) +#linetype = "dashed",
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text=element_text(size=20),
+        axis.title=element_blank(), plot.title = element_text(size=22),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-2,10)+
+  #xlim(1982,2022)+
+  scale_colour_manual("",values=c('#af082c', '#f78504'))+
+  #annotate(geom="text", x=2013, y=-0.5, label=paste0('Sens Slope [NDWI/yr] = ',round(sens_USGS_sig_mon$coefficients[2], digits=5)), size=7)+
+  geom_vline(xintercept=as.Date('2013_01_01', , format = "%Y_%m_%d"), color='black')+
+  annotate(geom="text", x=as.Date('2013_01_01', , format = "%Y_%m_%d"), y=9, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0, color='black')+
+  labs(#title = "Anomalien für das ausgewählte Pixel",
+                           x = "Date",
+                           y = "Z-score anomalies [NDWI]")
+
+}else{
+p=ggplot()+
+  #geom_function(fun = ~ sens_USGS_sig_mon$coefficients[2]*.x+sens_USGS_sig_mon$coefficients[1], aes(color='Trend'), linewidth=1.5)+
+  geom_line(data=df_t_pixel_anomalies_filtered_bind_df_nona, aes(x=date, y=NDWI_anomalies, color = id), linewidth = 1.5)+ #  
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[1:37,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#af082c", linetype = "dashed", linewidth = 0.7) + #efb752
+  stat_smooth(data=df_t_pixel_anomalies_filtered_bind_df_nona[38:74,], aes(x=date, y=NDWI_anomalies), method = "loess", se = FALSE, color = "#f78504", linetype = "dashed", linewidth = 0.7) +#linetype = "dashed",
+  #geom_line(aes(x=Year, y=fit), color='red')  
+  #labs(color = paste0(month.name[sig_mon],'_NDWI')) +
+  theme_light()+
+  theme(legend.position="none", axis.text=element_text(size=20),
+        axis.title=element_blank(), plot.title = element_text(size=22),axis.line.y=element_blank(),
+        axis.text.y=element_blank(),axis.ticks.y=element_blank(),
+        legend.text = element_text(size = 16), legend.title = element_text(size = 14), 
+        legend.key.size = unit(1.5, 'cm'))+
+  ylim(-2,10)+
+  #xlim(1982,2022)+
+  scale_colour_manual("",values=c('#af082c', '#f78504'))+
+  #annotate(geom="text", x=2013, y=-0.5, label=paste0('Sens Slope [NDWI/yr] = ',round(sens_USGS_sig_mon$coefficients[2], digits=5)), size=7)+
+  geom_vline(xintercept=as.Date('2013_01_01', , format = "%Y_%m_%d"), color='black')+
+  annotate(geom="text", x=as.Date('2013_01_01', , format = "%Y_%m_%d"), y=9, label=paste0('Re-wetting'), size=7, colour='#26508e')+
+  geom_hline(yintercept=0, color='black')+
+  labs(#title = "Anomalien für das ausgewählte Pixel",
+                           x = "Date",
+                           y = "Z-score anomalies [NDWI]")
+}
+
+  #geom_point(aes(x=Year, y=NDWI, color = 'NDWI'), size = 2)+
+  #ggtitle(month.name[as.numeric(as.character(month_i))])
+
+ #ggsave(file = paste0('/home/laurag/Arbeit/wwu/R/workspaces/peatland_restoration/data/NeustaedterMoor_NDMI/R_output/plots/anom_point_comparision_',month.abb[5:10][l],'.svg'),
+ #  width = 10, # The width of the plot in inches
+ #  height = 5)
+ return(p)
+})
+
+grid.arrange(plot_tif_list[[1]],plot_tif_list[[2]],plot_tif_list[[3]],plot_tif_list[[4]],plot_tif_list[[5]],plot_tif_list[[6]], nrow=1, ncol=6)
+
+
+```

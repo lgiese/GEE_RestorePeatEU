@@ -1,0 +1,452 @@
+```{r setup, message = FALSE, warning = FALSE}
+###--------------------------------------------------------------------------###
+# Setup: packages, paths and parameters
+###--------------------------------------------------------------------------###
+
+# Optional (VS Code): render plots with httpgd instead of the VS Code viewer
+# options(vsc.plot = FALSE)
+# library(httpgd)
+
+library(terra)       # raster processing
+library(sf)          # vector data
+library(dplyr)       # data manipulation
+library(ggplot2)     # plotting
+library(tidyterra)   # geom_spatraster() for terra rasters in ggplot
+library(ggnewscale)  # multiple fill scales in one plot
+library(gridExtra)   # arranging multiple plots
+library(wql)         # mannKen() for pixel-wise Sen's slope
+
+# ---- Paths ----
+base_dir <- '/home/laurag/Arbeit/wwu/'
+proj_dir <- paste0(base_dir, 'R/workspaces/peatland_restoration/')
+
+paths <- list(
+  forest_mask = paste0(base_dir, 'R/workspaces/satellite_ts_R/random_sample_analysis/copernicus/forest/',
+                       'FTY_2018_010m_eu_03035_v010/DATA/FTY_2018_010m_eu_03035_V1_0.tif'),
+  water_mask  = paste0(base_dir, 'R/workspaces/satellite_ts_R/random_sample_analysis/copernicus/water/',
+                       'WAW_2018_010m_eu_03035_v020/DATA/WAW_2018_010m_eu_03035_V2_0.tif'),
+  peatlands   = paste0(base_dir, 'data/peatland/u2018_clc2018_v2020_20u1_geoPackage/DATA/',
+                       'all_peatlands_small_size.shp'),
+  wtd_points  = paste0(proj_dir, 'data/WTD_NeustaedterMoor/wtd_trends_updated_pvalcorrected_medianbased.gpkg'),
+  veg_points  = paste0(base_dir, 'field_preparation/neustaedterMoor/selection_vegcov_nsm.gpkg'),
+  out_dir     = paste0(proj_dir, 'scripts/upload/out_upload/')
+)
+
+# Monthly multiband rasters exported from GEE (one file per month, one band per year)
+index_files <- list(
+  NDWI = list(dir    = paste0(proj_dir, 'data/NeustaedterMoor_NDMI/neustaedterMoor/total_site/nsm_square2024_ts_solved/'),
+              prefix = 'nsm_square_solved'),
+  NDVI = list(dir    = paste0(proj_dir, 'data/NeustaedterMoor_NDVI/NDVI_GEEdownload/timeseries/'),
+              prefix = 'nsm_square')
+)
+
+# ---- Parameters ----
+months        <- 5:10          # May to October
+start_year    <- 1984
+rewet_year    <- 2013          # year of the rewetting measure
+end_year      <- 2024
+peat_id       <- 'EU_1709986'  # Neustaedter Moor
+wtd_logger_id <- 15684         # water table depth logger used for line plots
+```
+
+```{r functions}
+###--------------------------------------------------------------------------###
+# Functions
+###--------------------------------------------------------------------------###
+
+# ---- Sen's slope with intercept (USGS, smwrStats) ----
+# Used for the line plots, because the intercept is needed to draw trend lines.
+# (Pixel-wise trends are calculated with wql::mannKen; p-values are not derived here.)
+# Coding history:
+#   2000Oct27 JRSlack  Original coding as kensen
+#   2011May02 DLLorenz Conversion to R -- as sen slope only
+#   2011Oct25 DLLorenz Update for package
+#   2013Apr30 DLLorenz Bug fixes
+#   2014Dec29 DLLorenz Conversion to roxygen header
+senSlope <- function(formula, data, subset, na.action, intercept = 'Ac', CI = .95) {
+
+  # Variance of Kendall's S (required for the confidence interval)
+  vark <- function(y, x) {
+    ties.y <- rle(sort(y))$lengths
+    ties.x <- rle(sort(x))$lengths
+    n   <- length(y)
+    t1  <- n * (n - 1) * (2 * n + 5)
+    ty2 <- sum(ties.y * (ties.y - 1) * (2 * ties.y + 5))
+    tx2 <- sum(ties.x * (ties.x - 1) * (2 * ties.x + 5))
+    v   <- (t1 - ty2 - tx2) / 18
+    v1  <- sum(ties.y * (ties.y - 1)) * sum(ties.x * (ties.x - 1)) /
+      (2 * n * (n - 1))
+    v2  <- sum(ties.y * (ties.y - 1) * (ties.y - 2)) *
+      sum(ties.x * (ties.x - 1) * (ties.x - 2)) /
+      (9 * n * (n - 1) * (n - 2))
+    v + v1 + v2
+  }
+
+  # Process formula as in a regular linear regression
+  call <- match.call()
+  m <- match.call(expand.dots = FALSE)
+  m$intercept <- m$CI <- NULL
+  m$drop.unused.levels <- TRUE
+  m[[1]] <- as.name('model.frame')
+  m <- eval(m, sys.parent())
+  if (ncol(m) != 2L)
+    stop('Must specify a single response and a single explanatory variable in the formula')
+
+  na.action <- attr(m, 'na.action')
+  y <- m[, 1L]; yname <- names(m)[1L]
+  x <- m[, 2L]; xname <- names(m)[2L]
+  n <- length(y)
+  if (n < 3L)
+    stop('model data should effectively be longer than 2.')
+
+  # All pairwise slopes; median = Sen's slope
+  slopes <- unlist(lapply(seq(along = y), function(i, y, t)
+    ((y[i] - y[1L:i]) / (t[i] - t[1L:i])), y, x))
+  slopes    <- sort(slopes)  # removes missings (due to ties in x)
+  sen.slope <- median(slopes)
+
+  # Confidence interval (variance of S, accounting only for ties in x)
+  varS   <- vark(seq(along = y), x)
+  Calpha <- -qnorm((1 - CI) / 2) * sqrt(varS)
+  M1 <- as.integer((length(slopes) - Calpha) / 2)
+  M2 <- as.integer((length(slopes) + Calpha) / 2) + 1
+  sen.CI <- slopes[c(M1, M2)]
+  names(sen.CI) <- paste(c('Lower', 'Upper'), substring(sprintf('%.2f', CI), 2), sep = '')
+
+  # Trend line passes through (median(x), median(y)):
+  #   y(t) = sen.slope * (t - median.x) + median.y
+  coef   <- c(sen.slope * (-median(x)) + median(y), sen.slope)
+  fits   <- coef[1L] + coef[2L] * x
+  resids <- y - fits
+  if (intercept == 'A1m') {
+    coef[1L] <- coef[1L] + median(resids)
+    resids   <- y - coef[1L] - coef[2L] * x
+  }
+
+  retval <- list(call = call, coefficients = coef, slope.CI = sen.CI, residuals = resids,
+                 fitted.values = fits, na.action = na.action, x = x, y = y,
+                 var.names = c(yname, xname), model = m)
+  oldClass(retval) <- 'senSlope'
+  retval
+}
+
+# ---- Extract the year from GEE band names ----
+# Works for old names (e.g. '4_1999-05-0', '4_1999-010-0') and new names ('NDVI_1999')
+extract_year <- function(band_names) {
+  as.integer(sub('.*?((19|20)[0-9]{2}).*', '\\1', band_names, perl = TRUE))
+}
+
+# ---- Load one monthly raster stack and keep only the years from..to ----
+load_month_stack <- function(index, month, from, to) {
+  cfg   <- index_files[[index]]
+  r     <- rast(paste0(cfg$dir, cfg$prefix, '_', sprintf('%02d', month), '.tif'))
+  years <- extract_year(names(r))
+  
+  keep  <- years >= from & years <= to
+  r     <- r[[which(keep)]]
+  names(r) <- years[keep]
+  r
+}
+
+# ---- Pixel-wise Sen's slope (wql) ----
+#sen_slope_pixel <- function(x) {
+#  if (sum(!is.na(x)) < 3) return(NA_real_)  # too few observations for a trend
+#  wql::mannKen(x)$sen.slope[1]
+#}
+# ---- Pixel-wise Sen's slope, aware of time gaps ----
+# v:     values of one pixel (one per layer)
+# years: year of each layer (same length as v), passed via app(..., years = )
+# Slope = median of all pairwise slopes (v_j - v_i) / (year_j - year_i),
+# i.e. the real distance in years is used -> missing years / NA pixels are handled
+sen_slope_years <- function(v, years, min_obs = 3) {
+  ok <- !is.na(v)
+  if (sum(ok) < min_obs) return(NA_real_)   # too few observations for a trend
+
+  v <- v[ok]
+  t <- years[ok]
+
+  dv <- outer(v, v, '-')                    # all pairwise differences
+  dt <- outer(t, t, '-')
+  up <- upper.tri(dv)                       # each pair only once
+  slopes <- dv[up] / dt[up]
+
+  median(slopes[is.finite(slopes)])         # drops pairs with identical years (dt = 0)
+}
+
+# ---- Trend rasters for all months of one index and period ----
+compute_trends <- function(index, from, to, months) {
+  trends <- lapply(months, function(m) {
+    message(index, ' ', from, '-', to, ': month ', m)
+    app(load_month_stack(index, m, from, to), sen_slope_pixel)
+  })
+  out <- rast(trends)
+  names(out) <- month.name[months]
+  out
+}
+
+# ---- Mask forest and water areas (Copernicus HRL 2018, EPSG:3035) ----
+mask_forest_water <- function(r, forest_mask, water_mask) {
+  r_laea <- project(r, 'epsg:3035')
+
+  # Forest type: set non-forest/outside area to NA, broadleaved/coniferous to 1
+  forest <- crop(forest_mask, r_laea, extend = TRUE)
+  forest <- subst(forest, 'all non-forest areas', NA)
+  forest <- subst(forest, 'outside area', NA)
+  forest <- subst(forest, 'broadleaved forest', 1)
+  forest <- subst(forest, 'coniferous forest', 1)
+  forest <- resample(forest, r_laea, method = 'near')
+  forest <- as.numeric(crop(forest, r_laea))
+
+  # Water and wetness: classes 1 (permanent water) and 2 (temporary water)
+  water <- crop(water_mask, r_laea)
+  water <- resample(water, r_laea, method = 'near')
+  water <- as.numeric(crop(water, r_laea, snap = 'near', touches = TRUE, mask = TRUE))
+
+  r_masked <- mask(r_laea,   forest, maskvalues = 257)  # see note: please verify value
+  r_masked <- mask(r_masked, water,  maskvalues = c(1, 2))
+  r_masked
+}
+
+# ---- Map of monthly trend rasters (one panel per month) ----
+plot_trend_map <- function(trend_rast, palette, point, peat_shape,
+                           forest_mask, water_mask,
+                           limits = c(-0.02, 0.02),
+                           breaks = c(-0.02, -0.01, -0.005, 0, 0.005, 0.01, 0.02)) {
+
+  # Mask forest/water, reproject back to original CRS and crop to the peatland
+  r <- mask_forest_water(trend_rast, forest_mask, water_mask)
+  r <- project(r, crs(trend_rast))
+  r <- crop(r, peat_shape, snap = 'near', touches = TRUE, mask = TRUE)
+  names(r) <- names(trend_rast)
+  e <- ext(r)
+
+  ggplot() +
+    geom_spatraster(data = r) +
+    scale_fill_stepsn(colours = palette(7), limits = limits, breaks = breaks,
+                      na.value = 'transparent') +
+    coord_sf(xlim = c(e$xmin - 1000, e$xmax + 1000), expand = TRUE) +
+    facet_wrap(~lyr, nrow = 1) +
+    geom_sf(data = peat_shape, colour = '#5f5c5c', linewidth = 1, fill = NA) +
+    new_scale_fill() +
+    geom_sf(data = point, shape = 21, fill = '#f74b04', size = 3) +
+    scale_x_continuous(breaks = seq(-30, 30, by = 0.033)) +
+    map_theme +
+    theme(axis.text.y = element_blank())
+}
+
+# ---- Extract the time series of one point from a monthly raster stack ----
+get_point_series <- function(index, month, point, from, to) {
+  r  <- load_month_stack(index, month, from, to)
+  pt <- vect(st_transform(point, crs(r)))
+  data.frame(Year  = as.integer(names(r)),
+             value = as.numeric(terra::extract(r, pt, ID = FALSE)[1, ]))
+}
+
+# ---- Line plot: time series and Sen's slope trend before vs. after rewetting ----
+plot_before_after <- function(index, month, point, show_y_axis = FALSE) {
+
+  before <- get_point_series(index, month, point, start_year, rewet_year)
+  after  <- get_point_series(index, month, point, rewet_year, end_year)
+
+  fit_before <- senSlope(value ~ Year, data = before, na.action = na.exclude)
+  fit_after  <- senSlope(value ~ Year, data = after,  na.action = na.exclude)
+  cb <- fit_before$coefficients  # [1] intercept, [2] slope
+  ca <- fit_after$coefficients
+
+  df <- bind_rows(mutate(before, category = 'before'),
+                  mutate(after,  category = 'after')) %>%
+    filter(!is.na(value))
+
+  # Colours depend on trend direction
+  cols <- if (index == 'NDWI') {
+    c(after = 'darkblue', before = if (cb[2] > 0) 'lightblue' else '#b48306')
+  } else {
+    c(after = if (ca[2] > 0.01) '#045f18' else '#a5d154', before = '#a5d154')
+  }
+
+  p <- ggplot(df) +
+    geom_function(fun = function(x) cb[1] + cb[2] * x, aes(colour = 'before'), linewidth = 1) +
+    geom_function(fun = function(x) ca[1] + ca[2] * x, aes(colour = 'after'),  linewidth = 1) +
+    geom_line(aes(x = Year, y = value, colour = category), linewidth = 1.5) +
+    geom_hline(yintercept = 0, colour = '#323233') +
+    geom_vline(xintercept = rewet_year, colour = '#26508e') +
+    annotate('text', x = rewet_year, y = 1, label = 'Rewetting', size = 7, colour = '#26508e') +
+    geom_point(aes(x = Year, y = value, colour = category), size = 2) +
+    scale_colour_manual(values = cols) +
+    ylim(-0.2, 1) +
+    xlim(1982, 2024) +
+    labs(y = index) +
+    theme_light() +
+    theme(legend.position = 'none',
+          axis.title      = element_blank(),
+          axis.text.x     = element_text(size = 20))
+
+  # Show the y-axis only in the first panel
+  if (show_y_axis) {
+    p + theme(axis.text.y  = element_text(size = 20),
+              axis.title.y = element_text(size = 22, face = 'bold'))
+  } else {
+    p + theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+  }
+}
+```
+
+```{r load-data, message = FALSE}
+###--------------------------------------------------------------------------###
+# Load masks, peatland polygon and point locations
+###--------------------------------------------------------------------------###
+
+forest_mask <- rast(paths$forest_mask)
+water_mask  <- rast(paths$water_mask)
+
+peat_shape <- st_read(paths$peatlands, quiet = TRUE) %>%
+  filter(ID == peat_id)
+
+# WTD measurement well: point within the rewetted area
+# (line plots / maps of NDWI and NDVI in the main manuscript)
+wtd_point <- st_read(paths$wtd_points, quiet = TRUE) %>%
+  filter(as.numeric(logid) == wtd_logger_id) %>%
+  slice(1)
+
+# Vegetation survey plot: used for NDVI plots in the supporting information
+veg_point <- read_sf(paths$veg_points)[1, ]
+```
+
+```{r trends, message = FALSE, warning = FALSE}
+###--------------------------------------------------------------------------###
+# Pixel-wise Sen's slope trends per month, before and after rewetting
+###--------------------------------------------------------------------------###
+
+trends <- list(
+  NDWI_1984_2013 = compute_trends('NDWI', start_year, rewet_year, months),
+  NDWI_2013_2024 = compute_trends('NDWI', rewet_year, end_year,   months),
+  NDVI_1984_2013 = compute_trends('NDVI', start_year, rewet_year, months),
+  NDVI_2013_2024 = compute_trends('NDVI', rewet_year, end_year,   months)
+)
+
+# Optional: save trend rasters
+# for (nm in names(trends)) {
+#   writeRaster(trends[[nm]], paste0(paths$out_dir, 'nsm_square_', nm, '_sslope.tif'), overwrite = TRUE)
+# }
+
+peat_shape <- st_transform(peat_shape, crs(trends[[1]]))
+```
+
+```{r maps, fig.width = 16, fig.height = 5}
+###--------------------------------------------------------------------------###
+# 1. Maps of the trends for specific time periods
+###--------------------------------------------------------------------------###
+
+# ---- Graphical settings ----
+map_theme <- theme(legend.text      = element_text(size = 8, angle = 20),
+                   strip.text       = element_text(size = 16),
+                   legend.key.size  = unit(0.8, 'cm'),
+                   legend.position  = 'bottom',
+                   axis.title       = element_blank(),
+                   axis.text.x      = element_text(size = 14),
+                   axis.text.y      = element_text(size = 14),
+                   panel.grid.major = element_blank(),
+                   panel.background = element_rect(fill = 'white'))
+
+# Colour palettes: dry (brown) -> wet (blue) for NDWI; bare (grey) -> green for NDVI
+pal_ndwi <- colorRampPalette(c('goldenrod3', 'goldenrod3', 'goldenrod3', '#f7c973', '#f7c973',
+                               '#f7bf59', '#ebe3a4', 'lightblue', '#209fb6', '#209fb6',
+                               '#209fb6', 'darkblue', 'darkblue', 'darkblue'))
+pal_ndvi <- colorRampPalette(c('#222524', '#222524', '#222524', '#899392', '#899392',
+                               '#f5facc', '#f5facc', '#abbe82', '#abbe82', '#0ab318',
+                               '#045f18', '#045f18', '#045f18', '#045f18'))
+
+# ---- Trends after rewetting ----
+# NDWI: WTD measurement well as reference point
+plot_trend_map(trends$NDWI_2013_2024, pal_ndwi, wtd_point, peat_shape, forest_mask, water_mask)
+
+# NDVI: vegetation survey plot as reference point (supporting information);
+# use wtd_point instead for the main manuscript
+plot_trend_map(trends$NDVI_2013_2024, pal_ndvi, veg_point, peat_shape, forest_mask, water_mask)
+
+# ---- Trends before rewetting (analogous) ----
+# plot_trend_map(trends$NDWI_1984_2013, pal_ndwi, wtd_point, peat_shape, forest_mask, water_mask)
+# plot_trend_map(trends$NDVI_1984_2013, pal_ndvi, veg_point, peat_shape, forest_mask, water_mask)
+```
+
+```{r line-plots, fig.width = 30, fig.height = 5}
+###--------------------------------------------------------------------------###
+# 2. Before/after comparison: time series and trends for one point
+###--------------------------------------------------------------------------###
+
+# Select index and point location:
+#   main manuscript:         NDWI and NDVI at wtd_point
+#   supporting information:  NDVI at veg_point
+index_sel <- 'NDWI'
+point_sel <- wtd_point
+
+line_plots <- lapply(months, function(m) {
+  plot_before_after(index_sel, m, point_sel, show_y_axis = (m == months[1]))
+})
+names(line_plots) <- month.abb[months]
+
+grid.arrange(grobs = line_plots, nrow = 1)
+
+# Optional: save single plots
+# for (mon in names(line_plots)) {
+#   ggsave(line_plots[[mon]], width = 10, height = 5,
+#          file = paste0(paths$out_dir, 'trendlines_before_after_', index_sel, '_', mon, '.svg'))
+# }
+```
+
+###analyse claude
+
+
+
+---
+
+## What was changed?
+
+**Structure**
+- All paths and parameters (years, months, peatland ID, logger ID) are defined once at the top.
+- Repeated code blocks are now functions:
+  - `load_month_stack()` loads one monthly raster.
+  - `compute_trends()` calculates the pixel-wise trends.
+  - `plot_trend_map()` draws the trend maps.
+  - `plot_before_after()` draws the line plots.
+- The line plot section shrank from roughly 150 lines of near-identical `ggplot` code to one function. The NDWI/NDVI switch and the May axis exception are now parameters.
+- Removed commented-out old code, unused objects (`pal2`, `tl`, `out_name`, `time_span`) and `install.packages()` calls inside the script.
+- Removed unused packages:
+  - `rgeos` is no longer on CRAN.
+  - `sp`, `stars`, `arrow`, `cowplot`, `ggpubr`, `plotly`, `geojsonio`, `ggspatial`, `stringr`, `purrr` and `tidyr` were not used.
+  - `plyr` was also removed, because it masks `dplyr` functions.
+
+**Robustness**
+- **Year extraction:** The years are now read from the band names with a regular expression. This replaces the `substr()` approach with a special case for October. It works for both the old GEE band names (`4_1999-05-0`) and the new ones (`NDVI_1999`).
+- **Line colours:** Colours are now assigned with a named vector (`c(after = ..., before = ...)`). Previously, an unnamed vector of 4 colours was used, and the assignment only worked because of the alphabetical order of the categories.
+- **CRS:** Points are transformed to the raster CRS before extraction.
+- **Short series:** Pixels with fewer than 3 observations return `NA` instead of a possible error.
+- **WTD point selection:** The column-wise numeric conversion loop is replaced by a simple `filter()`.
+
+---
+
+## ⚠️ Bugs in the original script (please check your results!)
+
+1. **Swapped function arguments (critical):** The function was defined as `fun_trend_BArewetting(time_span_sel, index_opt_sel)` but called as `fun_trend_BArewetting(index_opt[1], time_span[2])`. As a result:
+   - `time_span_sel = 'NDWI'`, which is never equal to `'1984_2013'`, so the period was always 2013–2024.
+   - `index_opt_sel = '2013_2024'`, which is never equal to `'NDWI'`, so the index was always NDVI.
+
+   **All four trend objects therefore contained NDVI trends for 2013–2024.** If figures were created by running the script as is, the "NDWI" map actually shows NDVI trends.
+2. **October "before" period in the line plots:** For `m == 10`, `filterd_before` used `seq(sta, sto)`, i.e. 1984–**2024** instead of 1984–2013. The October "before" trend therefore included the post-rewetting years.
+3. **Unreachable condition (NDVI colours):** The `else if (after > 0.01 & before > 0.01)` branch could never be reached, because the first condition (`after > 0.01`) already catches it. I kept the effective behaviour. If both-positive was meant to get its own colour, the order of the conditions must be swapped.
+
+## Notes on content
+
+4. **Year 2013 in both periods:** The rewetting year is included in both the "before" and the "after" period (kept as in the original). If this is not intended, use `rewet_year - 1` or `rewet_year + 1`.
+5. **`wql::mannKen()` ignores time gaps:** The function treats the layers as equally spaced. Years without data are missing from the GEE stack (the old export skipped them), so the slope then refers to "per time step" rather than "per year". If gaps occur, a year-aware Sen's slope could be used instead:
+   ```r
+   years <- as.integer(names(r))
+   app(r, function(v) {
+     ok <- !is.na(v); if (sum(ok) < 3) return(NA)
+     ij <- combn(sum(ok), 2); v <- v[ok]; t <- years[ok]
+     median((v[ij[2, ]] - v[ij[1, ]]) / (t[ij[2, ]] - t[ij[1, ]]))
+   })
+   ```
+6. **`maskvalues = 257` in the forest mask:** The Copernicus Forest Type layer uses the values 0/1/2/254/255. After `subst()` and `as.numeric()`, it is unclear which value 257 corresponds to. Please check (e.g. with `freq(forest)`) that forest pixels are actually masked. A more transparent alternative would be `classify(forest_mask, cbind(c(1, 2), 1), others = NA)`.
+7. **Double reprojection:** For masking, the trend rasters are projected to EPSG:3035 and then back again. This resamples the trend values twice. Alternatively, the masks could be projected to the raster CRS instead.
+8. **Trend lines span the whole x-axis:** `geom_function()` draws both trend lines from 1982 to 2024. To limit each line to its period, add e.g. `xlim = c(start_year, rewet_year)` to the respective `geom_function()`.
