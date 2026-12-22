@@ -76,7 +76,6 @@ var ndviCollection = loadLandsat('LANDSAT/LT04/C02/T1_L2', 'SR_B3', 'SR_B4')
   .merge(loadLandsat('LANDSAT/LT05/C02/T1_L2', 'SR_B3', 'SR_B4'))
   .merge(loadLandsat('LANDSAT/LE07/C02/T1_L2', 'SR_B3', 'SR_B4'))
   .merge(loadLandsat('LANDSAT/LC08/C02/T1_L2', 'SR_B4', 'SR_B5'))
-  .merge(loadLandsat('LANDSAT/LC09/C02/T1_L2', 'SR_B4', 'SR_B5'))
   .sort('system:time_start');
 
 /**
