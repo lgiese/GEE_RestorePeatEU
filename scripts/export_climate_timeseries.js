@@ -4,7 +4,7 @@
  *
  * Ergebnis: 12 Exporte (ein Bild pro Monat), jeweils mit einem
  *           Band pro Jahr, z. B. 'CWB_1984', 'CWB_1985', ...
- * Einheit:  mm
+ * Einheit:  m
  ***************************************************************/
 
 // ======================= USER INPUT ======================= //
@@ -30,12 +30,11 @@ var CONFIG = {
 /**
  * Berechnet die klimatische Wasserbilanz für ein ERA5-Land-Bild.
  * Hinweis: In ERA5 ist die Verdunstung negativ (ECMWF-Konvention),
- * daher gilt CWB = P + E. Umrechnung von m in mm.
+ * daher gilt CWB = P + E.
  */
 function computeCWB(img) {
   var cwb = img.select('total_precipitation_sum')
     .add(img.select('total_evaporation_sum'))
-    .multiply(1000)
     .rename('CWB');
   return cwb.copyProperties(img, ['system:time_start']);
 }
